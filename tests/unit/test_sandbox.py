@@ -383,6 +383,38 @@ def test_linux_sandbox_wtmcp_port_omits_deny_network(tmp_path, monkeypatch) -> N
     assert "--deny-network" not in command
 
 
+def test_macos_xpc_services_are_forwarded(monkeypatch) -> None:
+    """Arapuca receives exact Mach service names only on macOS."""
+    monkeypatch.setattr(agent_module.utils, "resolve_binary", lambda _: "/bin/arapuca")
+    monkeypatch.setattr(agent_module.platform, "system", lambda: "Darwin")
+
+    command = agent_module._build_sandbox_cmd(
+        {"sandbox": {}},
+        None,
+        None,
+        None,
+        allow_xpc_services=["mul-xpc (Apple)_OpenStep"],
+    )
+
+    assert command[command.index("--allow-xpc") + 1] == "mul-xpc (Apple)_OpenStep"
+
+
+def test_non_macos_ignores_xpc_services(monkeypatch) -> None:
+    """Arapuca receives no --allow-xpc flags off Darwin."""
+    monkeypatch.setattr(agent_module.utils, "resolve_binary", lambda _: "/bin/arapuca")
+    monkeypatch.setattr(agent_module.platform, "system", lambda: "Linux")
+
+    command = agent_module._build_sandbox_cmd(
+        {"sandbox": {}},
+        None,
+        None,
+        None,
+        allow_xpc_services=["mul-xpc (Apple)_OpenStep"],
+    )
+
+    assert "--allow-xpc" not in command
+
+
 class TestShowCommand:
     """Test sandbox show command output."""
 
