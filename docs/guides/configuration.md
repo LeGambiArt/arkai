@@ -139,6 +139,7 @@ again.
 | `agent.name` | Default agent: `opencode`, `crush`, `claude`, `codex`, `pi`, or `omp`. |
 | `agent.mode` | Inference mode: `local` (default) or `cloud`. A `--cloud` option selects cloud mode for that run; `--local` forces local mode. |
 | `agent.cloud.default` | Cloud service for `agent.mode: cloud`; if omitted, Arkai infers it when exactly one cloud configuration is present. |
+| `agent.omp.text_checking` | OMP text checking (spelling and autocomplete), enabled by default; set false to disable both. |
 | `agent.path` | Optional path to the agent executable. |
 | `agent.mcp` | Whether agent launches start the configured MCP integration; defaults to enabled. |
 | `inference.enabled` | Set `false` to keep Arkai from starting the inference engine; defaults to `true`. |

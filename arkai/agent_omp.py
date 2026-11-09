@@ -16,7 +16,7 @@ from arkai.agent import AgentLaunchSpec, run_launch_spec
 
 OMP_INSTALLER_URL = "https://omp.sh/install"
 OMP_CONFIG_DIR = ".local/state/arkai/omp"
-_OMP_SPELLING_SETTINGS = {"typoDetection": False, "autocomplete": False}
+_MACOS_TEXT_CHECKING_SERVICE = "mul-xpc (Apple)_OpenStep"
 _OMP_SESSION_STEM_PREFIX = re.compile(r"^\d{4}-\d{2}-\d{2}T[^_]+_")
 _OMP_BUNDLED_PROVIDERS = frozenset(
     """
@@ -39,16 +39,26 @@ def _omp_runtime_provider_id(provider_id: str) -> str:
     return provider_id
 
 
-def _disable_omp_spelling(settings: dict) -> None:
-    """Disable OMP typo detection and autocomplete in an Arkai-owned config."""
+def _omp_spelling_settings(text_checking: bool) -> dict:
+    """Build matching OMP typo detection and autocomplete settings."""
+    return {"typoDetection": text_checking, "autocomplete": text_checking}
+
+
+def _set_omp_text_checking(settings: dict, text_checking: bool) -> None:
+    """Set both spelling controls to the selected OMP text-checking value."""
     spelling = settings.get("spelling")
     if not isinstance(spelling, dict):
         spelling = {}
-    spelling.update(_OMP_SPELLING_SETTINGS)
+    spelling.update(_omp_spelling_settings(text_checking))
     settings["spelling"] = spelling
 
 
-_MACOS_TEXT_CHECKING_SERVICE = "mul-xpc (Apple)_OpenStep"
+def _omp_text_checking_enabled(cfg: dict) -> bool:
+    """Return the validated OMP text-checking setting, defaulting to enabled."""
+    value = config.get_config_value(cfg, "agent.omp.text_checking", True)
+    if not isinstance(value, bool):
+        raise RuntimeError("agent.omp.text_checking must be a boolean")
+    return value
 
 
 def get_install_dir() -> Path:
@@ -66,13 +76,15 @@ def get_agent_dir() -> Path:
     return get_install_dir() / "agent"
 
 
-def _write_launch_config_overlay(agent_dir: Path, skills_dirs: list[str]) -> Path:
+def _write_launch_config_overlay(
+    agent_dir: Path, skills_dirs: list[str], text_checking: bool
+) -> Path:
     """Write a private one-shot OMP config for per-launch overrides.
 
-    Carries the spelling defaults and, when configured, ``skills.customDirectories``
+    Carries the spelling settings and, when configured, ``skills.customDirectories``
     pointing at the user's skill directories.
     """
-    overlay: dict = {"spelling": _OMP_SPELLING_SETTINGS}
+    overlay: dict = {"spelling": _omp_spelling_settings(text_checking)}
     if skills_dirs:
         overlay["skills"] = {"customDirectories": list(skills_dirs)}
     descriptor, filename = tempfile.mkstemp(
@@ -135,7 +147,7 @@ def get_agent_path(cfg: dict) -> str:
     return utils.resolve_binary(agent_path)
 
 
-def _prepare_agent_dir(cfg: dict, wtmcp_port: int | None) -> Path:
+def _prepare_agent_dir(cfg: dict, wtmcp_port: int | None, text_checking: bool) -> Path:
     """Write OMP's Arkai-local model and optional MCP configuration."""
     from arkai.agent import _get_agent_model_id, _get_model_name
 
@@ -172,7 +184,7 @@ def _prepare_agent_dir(cfg: dict, wtmcp_port: int | None) -> Path:
     settings = {
         "modelRoles": {"default": f"local-llm/{model_id}"},
         "startup": {"quiet": True, "setupWizard": False},
-        "spelling": dict(_OMP_SPELLING_SETTINGS),
+        "spelling": _omp_spelling_settings(text_checking),
     }
 
     utils.save_yaml(str(agent_dir / "models.yml"), models)
@@ -310,7 +322,7 @@ def _merge_custom_providers(
         raise
 
 
-def _set_custom_default_model(agent_dir: Path, model_reference: str) -> None:
+def _set_custom_default_model(agent_dir: Path, model_reference: str, text_checking: bool) -> None:
     """Set OMP's startup role without restricting the interactive provider picker."""
     config_path = agent_dir / "config.yml"
     try:
@@ -319,7 +331,7 @@ def _set_custom_default_model(agent_dir: Path, model_reference: str) -> None:
         raise RuntimeError(f"Could not read OMP configuration: {config_path}") from error
     if not isinstance(settings, dict):
         raise RuntimeError(f"OMP configuration must contain a mapping: {config_path}")
-    _disable_omp_spelling(settings)
+    _set_omp_text_checking(settings, text_checking)
     model_roles = settings.setdefault("modelRoles", {})
     if not isinstance(model_roles, dict):
         raise RuntimeError(f"OMP modelRoles must contain a mapping: {config_path}")
@@ -359,6 +371,7 @@ def build_launch_spec(
     """Create OMP configuration and return its process launch specification."""
     from arkai.agent import _build_sandbox_cmd, _sandbox_env_binary
 
+    text_checking = _omp_text_checking_enabled(cfg)
     cloud_services = list(dict.fromkeys(service.lower() for service in cloud_services or []))
     is_cloud = bool(cloud_services)
     from arkai.agent import _cloud_provider
@@ -439,7 +452,7 @@ def build_launch_spec(
                     custom_api_environment,
                 )
                 assert selected_custom_model_reference is not None
-                _set_custom_default_model(agent_dir, selected_custom_model_reference)
+                _set_custom_default_model(agent_dir, selected_custom_model_reference, text_checking)
             except Exception:
                 shutil.rmtree(agent_dir, ignore_errors=True)
                 raise
@@ -459,13 +472,13 @@ def build_launch_spec(
         if mcp_config is not None:
             cleanup_paths.append(mcp_config)
     else:
-        agent_dir = _prepare_agent_dir(cfg, wtmcp_port)
+        agent_dir = _prepare_agent_dir(cfg, wtmcp_port, text_checking)
         mcp_config = None
         cleanup_paths = []
 
     try:
         spelling_config = _write_launch_config_overlay(
-            agent_dir, config.get_skills_directories(cfg)
+            agent_dir, config.get_skills_directories(cfg), text_checking
         )
     except Exception:
         for path in cleanup_paths:
@@ -528,7 +541,7 @@ def build_launch_spec(
                 allow_inference=not is_cloud,
                 allow_xpc_services=(
                     [_MACOS_TEXT_CHECKING_SERVICE]
-                    if prompt is None and platform.system() == "Darwin"
+                    if prompt is None and platform.system() == "Darwin" and text_checking
                     else []
                 ),
                 extra_hosts=(
