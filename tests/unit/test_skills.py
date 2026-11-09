@@ -245,7 +245,7 @@ def test_omp_overlay_includes_custom_directories(tmp_path: Path, monkeypatch) ->
     overlay = Path(spec.command[spec.command.index("--config") + 1])
     data = agent.utils.load_yaml(str(overlay))
     assert data == {
-        "spelling": {"typoDetection": False, "autocomplete": False},
+        "spelling": {"typoDetection": True, "autocomplete": True},
         "skills": {"customDirectories": [str(skills_dir)]},
     }
     assert overlay in spec.cleanup_paths
@@ -262,7 +262,7 @@ def test_omp_overlay_is_spelling_only_when_unconfigured(tmp_path: Path, monkeypa
 
     overlay = Path(spec.command[spec.command.index("--config") + 1])
     assert agent.utils.load_yaml(str(overlay)) == {
-        "spelling": {"typoDetection": False, "autocomplete": False}
+        "spelling": {"typoDetection": True, "autocomplete": True}
     }
     overlay.unlink(missing_ok=True)
 
