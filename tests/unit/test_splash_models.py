@@ -444,3 +444,106 @@ def test_source_options_translate_local_draft_and_reasoning(home: Path) -> None:
     assert args[args.index("--draft-model") + 1] == str(draft)
     assert args[args.index("--max-cache-disk") + 1] == "0"
     assert args[args.index("--default-reasoning-effort") + 1] == "none"
+
+
+@pytest.mark.parametrize(
+    "version,expected",
+    [
+        ("1.1.0", True),
+        ("1.7.3", True),
+        ("1.7.7", True),
+        ("2.0.0", False),
+        ("0.9.0", False),
+        ("1.x", False),
+        ("", False),
+    ],
+)
+def test_supported_version_accepts_the_installer_interface_family(
+    version: str, expected: bool
+) -> None:
+    """Model management supports every verified 1.x installer release."""
+    assert model_splash.supported_version(version) is expected
+
+
+def test_discovery_accepts_new_installer_releases(home: Path) -> None:
+    """A newer 1.x Splash release is not rejected as unverified."""
+    libexec = home / "package/libexec"
+    (libexec / "install").mkdir(parents=True)
+    (libexec / "install/models.py").touch()
+    (libexec / "python/bin").mkdir(parents=True)
+    (libexec / "python/bin/python3").touch()
+    (libexec / "release.json").write_text('{"version":"1.7.7"}')
+    with patch.object(
+        model_splash.utils, "resolve_binary", return_value=str(home / "package/bin/splash")
+    ):
+        installed = model_splash.discover_installation({})
+    assert installed.root == libexec
+
+
+def test_managed_splash_binary_requires_supported_release(home: Path, monkeypatch) -> None:
+    """Only a verified managed installation is auto-discovered for serving."""
+    root = home / "tools/splash"
+    libexec = root / "libexec"
+    (libexec / "install").mkdir(parents=True)
+    (libexec / "python/bin").mkdir(parents=True)
+    binary = root / "bin/splash"
+    binary.parent.mkdir()
+    binary.write_text("#!/bin/sh\n")
+    binary.chmod(0o755)
+    monkeypatch.setattr(model_splash.utils, "get_pid_dir", lambda: str(home))
+    assert model_splash.get_managed_splash_binary() is None
+
+    (libexec / "release.json").write_text('{"version":"1.7.7"}')
+    assert model_splash.get_managed_splash_binary() == binary
+
+    (libexec / "release.json").write_text('{"version":"2.0.0"}')
+    assert model_splash.get_managed_splash_binary() is None
+
+
+def test_discovery_prefers_managed_splash_binary(home: Path, monkeypatch) -> None:
+    """The managed executable wins over PATH discovery when unconfigured."""
+    root = home / "tools/splash"
+    libexec = root / "libexec"
+    (libexec / "install").mkdir(parents=True)
+    (libexec / "install/models.py").touch()
+    (libexec / "python/bin").mkdir(parents=True)
+    (libexec / "python/bin/python3").touch()
+    (libexec / "release.json").write_text('{"version":"1.7.7"}')
+    binary = root / "bin/splash"
+    binary.parent.mkdir()
+    binary.write_text("#!/bin/sh\n")
+    binary.chmod(0o755)
+    monkeypatch.setattr(model_splash.utils, "get_pid_dir", lambda: str(home))
+
+    with patch.object(model_splash.utils, "resolve_binary", return_value=str(binary)) as resolve:
+        installed = model_splash.discover_installation({})
+    resolve.assert_called_once_with(str(binary))
+    assert installed.root == libexec.resolve()
+
+
+def test_discovery_keeps_configured_path_over_managed_binary(home: Path, monkeypatch) -> None:
+    """An explicit inference.path is honored before the managed install."""
+    root = home / "tools/splash"
+    (root / "libexec").mkdir(parents=True)
+    binary = root / "bin/splash"
+    binary.parent.mkdir()
+    binary.write_text("#!/bin/sh\n")
+    binary.chmod(0o755)
+    (root / "libexec/release.json").write_text('{"version":"1.7.7"}')
+    monkeypatch.setattr(model_splash.utils, "get_pid_dir", lambda: str(home))
+    external = home / "external"
+    external.mkdir()
+    (external / "release.json").write_text('{"version":"1.7.7"}')
+    (external / "install").mkdir()
+    (external / "install/models.py").touch()
+    (external / "python/bin").mkdir(parents=True)
+    (external / "python/bin/python3").touch()
+
+    with patch.object(
+        model_splash.utils, "resolve_binary", return_value=str(external / "bin/splash")
+    ) as resolve:
+        installed = model_splash.discover_installation(
+            {"inference": {"backend": "splash", "path": str(external / "bin/splash")}}
+        )
+    resolve.assert_called_once_with(str(external / "bin/splash"))
+    assert installed.root == external.resolve()

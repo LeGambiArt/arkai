@@ -12,9 +12,11 @@ on the selected provider or inference backend.
 - Provider downloads are cached by `arkai.providers`; local GGUF files
   are stored under Arkai's model data directory.
 - Splash selections use Splash's native metadata and installation layout.
-  Arkai's bridge calls the supported installer interface and returns a
-  validated inventory rather than treating native selections as GGUF
-  files.
+  Arkai's bridge calls the supported installer interface (verified per
+  release family, Splash 1.x) and returns a validated inventory rather than
+  treating native selections as GGUF files. Newer 1.x releases without the
+  legacy packed-package module keep managing selections; packed packages
+  are refused on those releases.
 - Git/provider caches and Splash's Hub/weight caches are separate stores.
 
 ## Safety properties

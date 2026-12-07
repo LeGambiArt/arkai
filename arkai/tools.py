@@ -14,12 +14,20 @@ import requests
 from arkai import config, utils
 
 STRATA_INSTALLER_URL = "https://github.com/Niko1221/Strata/releases/latest/download/install.sh"
-SUPPORTED_TOOLS = ("strata", "pi", "omp", "opencode")
-_TOOL_DISPLAY_NAMES = {"strata": "Strata", "pi": "Pi", "omp": "OMP", "opencode": "OpenCode"}
+SPLASH_RELEASES_URL = "https://github.com/incoai/splash/releases/download"
+SUPPORTED_TOOLS = ("strata", "pi", "omp", "opencode", "splash")
+_TOOL_DISPLAY_NAMES = {
+    "strata": "Strata",
+    "pi": "Pi",
+    "omp": "OMP",
+    "opencode": "OpenCode",
+    "splash": "Splash",
+}
 _MANAGED_ENTRIES = ("bin", "data", "config", "cache", "state", "home", "tmp")
 _PI_MANAGED_ENTRIES = ("core", "agent", "npm-cache")
 _OMP_MANAGED_ENTRIES = ("bin", "agent", "tmp")
 _OPENCODE_MANAGED_ENTRIES = (".opencode", "tmp")
+_SPLASH_MANAGED_ENTRIES = ("libexec", "bin", "tmp")
 _INSTALL_COMMANDS = (
     "sh",
     "env",
@@ -114,6 +122,16 @@ def get_strata_binary() -> Path:
     return get_strata_root() / "bin" / "strata"
 
 
+def get_splash_root() -> Path:
+    """Return the private Arkai-managed Splash installation directory."""
+    return Path(utils.get_pid_dir()) / "tools" / "splash"
+
+
+def get_splash_binary() -> Path:
+    """Return the wrapper script that runs Splash's bundled Python launcher."""
+    return get_splash_root() / "bin" / "splash"
+
+
 def _get_tool_module(tool_name: str) -> ModuleType:
     """Load the implementation module for a supported agent tool lazily."""
     module_name = {
@@ -129,12 +147,16 @@ def _get_tool_module(tool_name: str) -> ModuleType:
 def _tool_root(tool_name: str) -> Path:
     if tool_name == "strata":
         return get_strata_root()
+    if tool_name == "splash":
+        return get_splash_root()
     return _get_tool_module(tool_name).get_install_dir()
 
 
 def _tool_binary(tool_name: str) -> Path:
     if tool_name == "strata":
         return get_strata_binary()
+    if tool_name == "splash":
+        return get_splash_binary()
     if tool_name == "pi":
         module = _get_tool_module(tool_name)
         return module.get_core_dir() / "bin" / "pi"
@@ -591,6 +613,27 @@ def _strata_version() -> str:
     return version.splitlines()[0] if version else "version unavailable"
 
 
+def _splash_release(root: Path) -> str:
+    """Read the managed Splash release version without launching its Python."""
+    release = root / "libexec" / "release.json"
+    try:
+        version = json.loads(release.read_text(encoding="utf-8"))["version"]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise RuntimeError(
+            f"Could not read the Arkai-managed Splash version at {release}"
+        ) from error
+    if not isinstance(version, str) or not version.strip():
+        raise RuntimeError(f"Arkai-managed Splash has no version: {release}")
+    return version.strip()
+
+
+def _splash_version() -> str:
+    """Read the installed Splash version from its release metadata."""
+    if not _is_tool_installed("splash"):
+        raise RuntimeError("Arkai-managed Splash is not installed")
+    return _splash_release(get_splash_root())
+
+
 def _pi_package_json() -> Path:
     module = _get_tool_module("pi")
     return module.get_core_dir() / "lib" / "node_modules" / module.PI_CORE_PACKAGE / "package.json"
@@ -653,6 +696,8 @@ def _tool_version(tool_name: str) -> str:
             return _omp_version()
         case "opencode":
             return _opencode_version()
+        case "splash":
+            return _splash_version()
         case _:
             raise ValueError(f"Tool is not supported: {tool_name}")
 
@@ -848,6 +893,171 @@ def _install_or_update_opencode(action: str) -> None:
     )
 
 
+def _download_splash_file(name: str, destination: Path) -> None:
+    """Fetch one Splash release asset with the project's requests dependency."""
+    url = f"{SPLASH_RELEASES_URL}/{name}"
+    temporary = destination.with_name(f"{destination.name}.download")
+    try:
+        with requests.get(url, stream=True, timeout=30) as response:
+            response.raise_for_status()
+            if urlparse(response.url).scheme != "https":
+                raise RuntimeError(f"Splash download redirected away from HTTPS: {name}")
+            with temporary.open("wb") as output:
+                for chunk in response.iter_content(chunk_size=1 << 16):
+                    if chunk:
+                        output.write(chunk)
+        temporary.replace(destination)
+    except requests.RequestException as error:
+        temporary.unlink(missing_ok=True)
+        raise RuntimeError(f"Could not download Splash's {name}: {error}") from error
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def _splash_checksum(sums: Path, archive: Path) -> str | None:
+    """Return the published SHA-256 for the release archive, if listed."""
+    for line in sums.read_text(encoding="utf-8").splitlines():
+        digest, separator, name = line.partition("  ")
+        if separator and name.strip() == archive.name:
+            return digest
+    return None
+
+
+def _install_or_update_splash(action: str) -> None:
+    """Install or update Splash from its official release archive, sandboxed."""
+    system = platform.system()
+    if system != "Darwin" or platform.machine() != "arm64":
+        raise RuntimeError(
+            "Arkai manages Splash on Apple silicon macOS only; on other systems follow "
+            "Splash's official instructions"
+        )
+    from arkai import model_splash
+
+    root = get_splash_root()
+    if action == "install" and shutil.which("brew") is not None:
+        utils.info(
+            "Homebrew is available: 'brew install incoai/tap/splash' would install "
+            "Splash system-wide; Arkai keeps its own private copy under its state "
+            "directory, and inference.path or inference.splash.installation_root can "
+            "point at a separate installation."
+        )
+    if not _confirm(action, "splash", root):
+        utils.info(f"Splash {action} cancelled.")
+        return
+
+    root = _ensure_managed_root(root, _SPLASH_MANAGED_ENTRIES)
+    version = _splash_latest_release()
+    archive_name = f"splash-{version}-arm64-macos26.tar.gz"
+    archive = root / "tmp" / archive_name
+    sums = root / "tmp" / "SHA256SUMS"
+    prefix, tool_paths, environment = _build_sandbox_prefix(
+        root,
+        _INSTALL_COMMANDS,
+        allow_network=True,
+    )
+
+    utils.info(f"Downloading Splash {version} and its checksums {_sandbox_scope()}...")
+    _download_splash_file(f"{version}/{archive_name}", archive)
+    _download_splash_file(f"{version}/SHA256SUMS", sums)
+    expected = _splash_checksum(sums, archive)
+    if expected is None:
+        raise RuntimeError(
+            f"Splash's SHA256SUMS does not list {archive_name}; refusing an unverified download"
+        )
+
+    libexec = root / "libexec"
+    utils.info(f"Extracting and verifying Splash {version} {_sandbox_scope()}...")
+    _run_sandboxed(
+        prefix,
+        [tool_paths["sh"], "-c", f"cd {root / 'tmp'} && {tool_paths['tar']} -xzf {archive_name}"],
+        env_binary=tool_paths["env"],
+        environment=environment,
+        timeout=None,
+    )
+    extracted = root / "tmp" / f"splash-{version}-arm64-macos26"
+    _verify_splash_archive(extracted, expected, tool_paths, prefix, environment)
+
+    # Replace the previous release; the managed root has private permissions.
+    previous = libexec / "release.json"
+    if previous.exists():
+        for entry in libexec.iterdir():
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry)
+            else:
+                entry.unlink()
+    extracted.rename(libexec)
+
+    binary = get_splash_binary()
+    binary.write_text(
+        f'#!/bin/sh\nexec "{libexec}/python/bin/python3" -u "{libexec}/install/launcher.py" "$@"\n',
+        encoding="utf-8",
+    )
+    binary.chmod(0o755)
+
+    release = _splash_release(root)
+    if not model_splash.supported_version(release):
+        raise RuntimeError(
+            f"Splash {release} has an unverified installer interface; only Splash "
+            f"{model_splash.supported_version_text()} is supported"
+        )
+    if not _is_tool_installed("splash"):
+        raise RuntimeError(
+            f"Splash installation completed without creating an executable at {binary}"
+        )
+    utils.info(f"Splash {action} complete ({release}): {binary}")
+    utils.info(
+        "Arkai will use this executable automatically for inference.backend: splash; "
+        "set inference.path to override it with another Splash installation."
+    )
+
+
+def _splash_latest_release() -> str:
+    """Read the latest Splash release tag from GitHub's release metadata."""
+    try:
+        response = requests.get(
+            "https://api.github.com/repos/incoai/splash/releases/latest", timeout=30
+        )
+        response.raise_for_status()
+        tag = response.json()["tag_name"]
+    except (requests.RequestException, ValueError, KeyError, TypeError) as error:
+        raise RuntimeError(f"Could not determine the latest Splash release: {error}") from error
+    if not isinstance(tag, str) or not tag.strip():
+        raise RuntimeError("Splash's latest release metadata has no tag name")
+    return tag.strip()
+
+
+def _verify_splash_archive(
+    extracted: Path,
+    expected: str,
+    tool_paths: dict[str, str],
+    prefix: list[str],
+    environment: dict[str, str],
+) -> None:
+    """Verify the downloaded release archive against the published checksum."""
+    checksum_tool = tool_paths.get("shasum") or tool_paths.get("sha256sum")
+    if checksum_tool is None:
+        raise RuntimeError("Verifying the Splash archive requires sha256sum or shasum")
+    archive = extracted.with_name(extracted.name + ".tar.gz")
+    digest_command = (
+        f"cd {extracted.parent} && {checksum_tool} -a 256 {archive.name} "
+        f"| {tool_paths['cut']} -d ' ' -f 1"
+    )
+    _, stdout, _ = _run_sandboxed(
+        prefix,
+        [tool_paths["sh"], "-c", digest_command],
+        env_binary=tool_paths["env"],
+        environment=environment,
+        capture=True,
+        timeout=120,
+    )
+    digest = stdout.strip()
+    if digest.lower() != expected.lower():
+        raise RuntimeError(
+            f"Splash archive checksum mismatch: expected {expected}, got {digest or 'none'}"
+        )
+
+
 def _install_or_update_tool(tool_name: str, action: str) -> None:
     _warn_no_sandbox(action)
     if tool_name == "strata":
@@ -858,6 +1068,8 @@ def _install_or_update_tool(tool_name: str, action: str) -> None:
         _install_or_update_omp(action)
     elif tool_name == "opencode":
         _install_or_update_opencode(action)
+    elif tool_name == "splash":
+        _install_or_update_splash(action)
     else:
         raise ValueError(f"Tool is not supported: {tool_name}")
 
@@ -871,6 +1083,8 @@ def _managed_entries(tool_name: str) -> tuple[str, ...]:
         return _OMP_MANAGED_ENTRIES
     if tool_name == "opencode":
         return _OPENCODE_MANAGED_ENTRIES
+    if tool_name == "splash":
+        return _SPLASH_MANAGED_ENTRIES
     raise ValueError(f"Tool is not supported: {tool_name}")
 
 

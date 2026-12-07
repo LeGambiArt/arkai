@@ -2,7 +2,7 @@ Feature: Third-party tool management
   Scenario: List tools supported for installation
     When I run the tools command "install"
     Then the exit code is 0
-    And the output contains "Tools supported for installation: strata, pi, omp, opencode"
+    And the output contains "Tools supported for installation: strata, pi, omp, opencode, splash"
     And no external tool was executed
 
   Scenario: List when no Arkai-managed tools are installed
@@ -151,3 +151,36 @@ Feature: Third-party tool management
     When I run the tools command "install unsupported"
     Then the exit code is 1
     And the error contains "Supported tools: strata"
+
+
+  Scenario: Install Splash from its official release archive inside Arapuca
+    Given no Arkai-managed tools are installed
+    When I run the tools command with confirmation "yes" for "install splash"
+    Then the exit code is 0
+    And the output contains "Splash install complete (1.7.7)"
+    And the output contains "inference.backend: splash"
+    And all external tool commands ran inside Arapuca
+    And the sandbox allowed network access
+    And the Splash release archive was verified against its published checksum
+
+  Scenario: Update an installed Splash tool in Arapuca
+    Given Arkai-managed Splash is installed
+    When I run the tools command with confirmation "yes" for "update splash"
+    Then the exit code is 0
+    And the output contains "Splash update complete (1.7.7)"
+    And all external tool commands ran inside Arapuca
+    And the sandbox allowed network access
+
+  Scenario: Remove an installed Splash tool in Arapuca
+    Given Arkai-managed Splash is installed
+    When I run the tools command with confirmation "yes" for "remove splash"
+    Then the exit code is 0
+    And the output contains "Removed Arkai-managed Splash"
+    And tool removal ran inside Arapuca without network access
+
+  Scenario: Cancel Splash installation
+    Given no Arkai-managed tools are installed
+    When I run the tools command with confirmation "no" for "install splash"
+    Then the exit code is 0
+    And the output contains "Splash install cancelled"
+    And no external tool was executed

@@ -4,8 +4,8 @@
 
 Arkai's managed-tools feature installs and updates a limited set of
 third-party tools under Arkai-owned directories. It currently supports
-Pi, OMP, OpenCode, and Strata. It does not attempt to manage arbitrary
-system packages or replace global installations.
+Pi, OMP, OpenCode, Strata, and Splash. It does not attempt to manage
+arbitrary system packages or replace global installations.
 
 ## Installation model
 
@@ -26,6 +26,16 @@ commands on the host, with their writable locations still pointed at the
 Arkai-managed directories. Removal takes the same path: it warns and
 runs `rm` on the host when Arapuca is unavailable, still limited to
 Arkai-owned files.
+
+Splash has no installer script; Arkai downloads the version-pinned release
+archive and its `SHA256SUMS` from Splash's GitHub releases, verifies the
+archive digest against the published checksum inside the sandbox, extracts
+the release tree into the managed root's `libexec`, and writes a `bin/splash`
+wrapper that runs the bundled Python launcher — the same layout Splash's
+Homebrew formula creates. The managed release must match the installer
+interface Arkai verifies (Splash 1.x). `arkai inference start` prefers the
+managed executable for `inference.backend: splash` when no `inference.path`
+is configured.
 
 Before writing, the manager verifies that managed roots and known entries
 are not symlinks, uses private directory permissions, and refuses to

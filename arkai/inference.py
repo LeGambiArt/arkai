@@ -586,6 +586,12 @@ def cmd_inference_start(
         managed_strata = tools.get_managed_strata_binary()
         if managed_strata is not None:
             default_path = str(managed_strata)
+    if selected_backend.name == "splash" and configured_path is None:
+        from arkai import model_splash
+
+        managed_splash = model_splash.get_managed_splash_binary()
+        if managed_splash is not None:
+            default_path = str(managed_splash)
     cmd = selected_backend.build_command(
         configured_path if configured_path is not None else default_path,
         model,

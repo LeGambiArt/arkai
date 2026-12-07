@@ -1,4 +1,4 @@
-"""Isolated bridge to the verified Splash 1.1.0 installer and cache format.
+"""Isolated bridge to the verified Splash 1.x installer and cache format.
 
 Runs in Splash's Python. Only this module imports its private APIs. Standard
 output is one JSON response; provisioning diagnostics use standard error.
@@ -18,25 +18,37 @@ from collections import Counter
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from typing import Any
+
+
+def _supported_version(version: object) -> bool:
+    """Accept the installer-interface family instead of one patch release."""
+    if not isinstance(version, str):
+        return False
+    parts = version.split(".")
+    return len(parts) in (2, 3) and all(part.isdigit() for part in parts) and parts[0] == "1"
 
 
 def load_api(root: Path) -> Any:
     """Load only the supported package layout in the isolated child process."""
     release = json.loads((root / "release.json").read_text())
-    if release.get("version") != "1.1.0":
-        raise RuntimeError("Only the Splash 1.1.0 installer interface is supported")
+    if not _supported_version(release.get("version")):
+        raise RuntimeError("Only the Splash 1.x installer interface is supported")
     sys.path.insert(0, str(root))
-    api = SimpleNamespace(
-        **{
-            name: importlib.import_module(f"install.{name}")
-            for name in ("paths", "models", "assembly", "hub", "legacy", "upstream")
-        }
-    )
-    if Path(api.paths.ROOT).resolve() != root.resolve():
+    modules: dict[str, ModuleType | None] = {
+        name: importlib.import_module(f"install.{name}")
+        for name in ("paths", "models", "assembly", "hub", "upstream")
+    }
+    try:
+        # Legacy packed packages were removed from newer Splash releases; treat
+        # the module as optional so those releases can still manage selections.
+        modules["legacy"] = importlib.import_module("install.legacy")
+    except ImportError:
+        modules["legacy"] = None
+    if modules["paths"] is None or Path(modules["paths"].ROOT).resolve() != root.resolve():
         raise RuntimeError("Splash installer loaded from an unexpected directory")
-    return api
+    return SimpleNamespace(**modules)
 
 
 @contextmanager
@@ -118,6 +130,10 @@ class SplashBridge:
             except (self.api.models.ModelError, OSError):
                 complete = False
         elif (link / "manifest.json").is_file():
+            if self.api.legacy is None:
+                raise RuntimeError(
+                    f"Legacy Splash package format is not supported by this Splash release: {link}"
+                )
             model = link.relative_to(self.models_root).as_posix()
             if model.startswith(".") or _snapshot(target) != target:
                 raise RuntimeError(f"Unexpected Splash package location: {link}")

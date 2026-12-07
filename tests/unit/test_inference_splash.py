@@ -132,3 +132,40 @@ def test_manager_starts_splash_with_existing_lifecycle(tmp_path: Path) -> None:
     )
     healthy.assert_called_once_with(9090, "/ready")
     assert inference.utils.load_yaml(str(tmp_path / "inference.state"))["backend"] == "splash"
+
+
+def test_manager_prefers_managed_splash_executable(tmp_path: Path) -> None:
+    """The Arkai-managed Splash binary replaces PATH discovery when unconfigured."""
+    cfg = {
+        "inference": {
+            "backend": "splash",
+            "model": "hf:org/model",
+            "port": 9090,
+            "startup_timeout": 1,
+        }
+    }
+    managed = tmp_path / "tools/splash"
+    (managed / "libexec/install").mkdir(parents=True)
+    (managed / "libexec/release.json").write_text('{"version":"1.7.7"}')
+    binary = managed / "bin/splash"
+    binary.parent.mkdir()
+    binary.write_text("#!/bin/sh\n")
+    binary.chmod(0o755)
+    process = MagicMock(pid=1234)
+    process.poll.return_value = None
+    with (
+        patch.dict(os.environ, {"HOME": str(tmp_path)}),
+        patch.object(config, "load_config", return_value=cfg),
+        patch.object(inference, "is_inference_running", return_value=False),
+        patch.object(inference.utils, "get_pid_dir", return_value=str(tmp_path)),
+        patch.object(inference.utils, "detect_gpu", return_value="metal"),
+        patch.object(inference.utils, "is_port_in_use", return_value=False),
+        patch.object(inference.utils, "resolve_binary", return_value=str(binary)) as resolve,
+        patch.object(SplashBackend, "check_environment"),
+        patch.object(inference, "_is_inference_server_healthy", return_value=True),
+        patch.object(inference.subprocess, "Popen", return_value=process) as popen,
+        patch.object(inference.signal, "signal"),
+    ):
+        inference.cmd_inference_start()
+    resolve.assert_called_once_with(str(binary), search_path=True)
+    assert popen.call_args.args[0][0] == str(binary)

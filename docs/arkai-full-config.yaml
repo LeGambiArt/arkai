@@ -51,7 +51,7 @@ inference:
   # enabled: true # Default: start inference when needed; false errors if it is not already running.
   backend: llama-cpp # Default backend: llama-cpp, mlx, splash, or strata.
   # model: null # Default: unset; set this or pass --model to start local inference.
-  # path: null # Default: backend executable (llama-server, mlx_lm.server, splash, or strata).
+  # path: null # Default: backend executable; Splash/Strata prefer Arkai's managed install.
   # port: 8081 # Default inference API port.
   # gpu_layers: -1 # Default: offload all supported layers; Strata requires -1.
   # context_size: 65536 # Default context size in tokens; accepts k/m suffixes.
@@ -87,7 +87,7 @@ inference:
   #   default_reasoning_effort: none # Default; supports none/minimal/low/medium/high/xhigh/max.
   #   hub_cache: null # Default: ~/.local/share/arkai/models/splash/hub.
   #   weight_cache: null # Default: ~/.local/share/arkai/models/splash/weights.
-  #   installation_root: null # Default: discover the supported Splash installation.
+  #   installation_root: null # Default: prefer Arkai's managed 'tools install splash', then discover the supported Splash installation.
   #   python_path: null # Default: use Splash's bundled Python executable.
 
 wtmcp: {} # Default mapping; replace {} with entries from the commented block to override.

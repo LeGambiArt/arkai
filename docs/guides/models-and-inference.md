@@ -52,10 +52,10 @@ sessions.
 - **MLX-LM:** optional on Apple Silicon. Install Arkai's extra with
   `python -m pip install 'arkai[mlx]'` (or `python -m pip install -e
   '.[mlx]'` from a checkout), then select `inference.backend: mlx`.
-- **Splash:** install Splash separately and select `inference.backend:
-  splash`. Arkai uses Splash's native model metadata and manages downloads
-  through the supported installer interface; models are not converted to
-  GGUF.
+- **Splash:** install Splash 1.x with `arkai tools install splash` (or
+  separately) and select `inference.backend: splash`. Arkai uses Splash's
+  native model metadata and manages downloads through the supported
+  installer interface; models are not converted to GGUF.
 - **Strata:** install with `arkai tools install strata` or follow
   Strata's official instructions. Strata uses its own catalog IDs, such as
   `q2_0`, and may request model or engine provisioning. Arkai refuses
@@ -63,6 +63,9 @@ sessions.
   download phase may take longer than Arkai's API readiness timeout. Arkai
   reuses only a matching Strata profile and does not stop profiles it did
   not start.
+
+When no `inference.path` is configured, an Arkai-managed Splash or Strata
+install is preferred over a `PATH`-discovered executable.
 
 Splash model downloads and serving use the same Hub and weight-cache
 locations. Defaults are `~/.local/share/arkai/models/splash/hub` and

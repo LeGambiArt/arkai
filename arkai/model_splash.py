@@ -13,7 +13,23 @@ from typing import Any
 from arkai import utils
 from arkai.model_store import ModelEntry
 
-SUPPORTED_VERSION = "1.1.0"
+SUPPORTED_VERSION_RANGE = (1, 1)
+
+
+def supported_version(version: str) -> bool:
+    """Return whether a Splash release matches the verified installer interface."""
+    parts = version.split(".")
+    if len(parts) > 3 or not all(part.isdigit() for part in parts):
+        return False
+    major = int(parts[0])
+    return major == SUPPORTED_VERSION_RANGE[0] and len(parts) >= SUPPORTED_VERSION_RANGE[1]
+
+
+def supported_version_text() -> str:
+    """Describe the supported Splash releases in user-facing messages."""
+    return ".".join(str(number) for number in SUPPORTED_VERSION_RANGE) + ".x"
+
+
 _REPOSITORY = re.compile(
     r"[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_])?/"
     r"[A-Za-z0-9_](?:[A-Za-z0-9._-]{0,94}[A-Za-z0-9_])?"
@@ -146,6 +162,38 @@ class SplashInstallation:
     python: Path
 
 
+def get_managed_splash_root() -> Path:
+    """Return the private Arkai-managed Splash installation directory."""
+    return Path(utils.get_pid_dir()) / "tools" / "splash"
+
+
+def get_managed_splash_binary() -> Path | None:
+    """Return Arkai's Splash executable when its managed install is valid."""
+    root = get_managed_splash_root()
+    binary = root / "bin" / "splash"
+    if not _is_managed_executable(binary, root):
+        return None
+    release = root / "libexec" / "release.json"
+    if not release.is_file():
+        return None
+    try:
+        version = json.loads(release.read_text())["version"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(version, str) or not supported_version(version):
+        return None
+    return binary
+
+
+def _is_managed_executable(binary: Path, root: Path) -> bool:
+    """Return whether an executable points inside an Arkai-owned install root."""
+    try:
+        binary.relative_to(root)
+    except ValueError:
+        return False
+    return binary.is_file() and os.access(binary, os.X_OK)
+
+
 def discover_installation(cfg: dict) -> SplashInstallation:
     """Locate a supported package without assuming a particular Homebrew prefix."""
     options = splash_options(cfg)
@@ -154,12 +202,15 @@ def discover_installation(cfg: dict) -> SplashInstallation:
     else:
         settings = cfg.get("inference", {})
         path = settings.get("path", "splash") if settings.get("backend") == "splash" else "splash"
+        managed = get_managed_splash_binary()
+        if managed is not None and not settings.get("path"):
+            path = str(managed)
         try:
             binary = Path(utils.resolve_binary(path)).resolve()
         except RuntimeError as error:
             raise RuntimeError(
-                "Splash is not installed; install Splash 1.1.0 or configure "
-                "inference.splash.installation_root"
+                f"Splash is not installed; install Splash {supported_version_text()} with "
+                "'arkai tools install splash' or configure inference.splash.installation_root"
             ) from error
         roots = [binary.parent.parent / "libexec", binary.parent.parent, binary.parent]
     for root in roots:
@@ -170,10 +221,10 @@ def discover_installation(cfg: dict) -> SplashInstallation:
             version = json.loads(release.read_text())["version"]
         except (OSError, ValueError, KeyError, TypeError) as error:
             raise RuntimeError(f"Invalid Splash release metadata: {release}") from error
-        if version != SUPPORTED_VERSION:
+        if not supported_version(version):
             raise RuntimeError(
-                f"Splash {version} has an unverified installer interface; "
-                f"only {SUPPORTED_VERSION} is supported"
+                f"Splash {version} has an unverified installer interface; only Splash "
+                f"{supported_version_text()} is supported"
             )
         python = (
             Path(options.get("python_path", str(root / "python/bin/python3")))
@@ -184,8 +235,9 @@ def discover_installation(cfg: dict) -> SplashInstallation:
             raise RuntimeError(f"Incomplete Splash installation at {root}; reinstall Splash")
         return SplashInstallation(root.resolve(), python)
     raise RuntimeError(
-        "Cannot discover Splash 1.1.0; configure inference.splash.installation_root "
-        "to the directory containing release.json and install/models.py"
+        f"Cannot discover Splash {supported_version_text()}; configure "
+        "inference.splash.installation_root to the directory containing release.json "
+        "and install/models.py"
     )
 
 

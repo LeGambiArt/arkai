@@ -77,9 +77,11 @@ def _fake_sandbox_builder(calls: list[dict]):
                 "read_only_root": read_only_root,
             }
         )
+        # Mirror the optional host utilities the production builder resolves.
+        names = {*command_names, "shasum", "sha256sum", "sh", "tar", "cut", "env"}
         return (
             ["/usr/bin/arapuca", "run", "--"],
-            {name: f"/usr/bin/{name}" for name in command_names},
+            {name: f"/usr/bin/{name}" for name in names},
             {"PATH": "/usr/bin", **(child_environment or {})},
         )
 
@@ -957,3 +959,332 @@ def test_host_fallback_keeps_the_caller_command_without_symlink_resolution() -> 
         )
 
     assert commands[0][0] == "/usr/bin/rm"
+
+
+def _create_splash_install(root: Path, version: str = "1.7.7") -> Path:
+    """Create the managed layout produced by Arkai's Splash installer."""
+    libexec = root / "libexec"
+    (libexec / "install").mkdir(parents=True, exist_ok=True)
+    (libexec / "install" / "models.py").touch()
+    (libexec / "python" / "bin").mkdir(parents=True, exist_ok=True)
+    (libexec / "python" / "bin" / "python3").touch()
+    (libexec / "release.json").write_text(json.dumps({"version": version}))
+    binary = root / "bin" / "splash"
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    binary.write_text("#!/bin/sh\n")
+    binary.chmod(0o755)
+    (root / "tmp").mkdir(exist_ok=True)
+    return binary
+
+
+def test_splash_version_comes_from_managed_release_metadata(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "splash"
+    _create_splash_install(root, "1.7.7")
+    monkeypatch.setattr(tools, "get_splash_root", lambda: root)
+
+    assert tools._is_tool_installed("splash")
+    assert tools._tool_version("splash") == "1.7.7"
+
+
+def test_splash_version_rejects_broken_release_metadata(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "splash"
+    _create_splash_install(root, "1.7.7")
+    (root / "libexec" / "release.json").write_text("{not json")
+    monkeypatch.setattr(tools, "get_splash_root", lambda: root)
+
+    with pytest.raises(RuntimeError, match="Arkai-managed Splash"):
+        tools._tool_version("splash")
+
+
+def test_splash_install_rejects_non_apple_silicon(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(tools.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(tools, "get_splash_root", lambda: tmp_path / "splash")
+
+    with (
+        patch.object(tools, "_confirm") as confirm,
+        patch.object(tools, "_run_sandboxed") as run,
+    ):
+        with pytest.raises(RuntimeError, match="Apple silicon macOS only"):
+            tools.cmd_tools_install("splash")
+
+    confirm.assert_not_called()
+    run.assert_not_called()
+
+
+def test_splash_install_downloads_verifies_and_extracts_in_sandbox(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """Install uses the pinned release archive and its published checksum."""
+    from arkai import model_splash
+
+    root = tmp_path / "splash"
+    monkeypatch.setattr(tools, "get_splash_root", lambda: root)
+    monkeypatch.setattr(tools.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(tools.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(tools.shutil, "which", lambda _name: None)
+    sandbox_calls: list[dict] = []
+    commands: list[list[str]] = []
+    downloads: list[str] = []
+
+    def download(name: str, destination: Path) -> None:
+        downloads.append(name)
+        if name.endswith("SHA256SUMS"):
+            destination.write_text(
+                f"{'a' * 64}  splash-1.7.7-arm64-macos26.tar.gz\n"
+                f"{'b' * 64}  splash-1.7.7.arm64_tahoe.bottle.tar.gz\n"
+            )
+
+    def run_sandboxed(prefix: list[str], command: list[str], **kwargs) -> tuple[int, str, str]:
+        commands.append(command)
+        text = " ".join(command)
+        if "tar" in text and "-xzf" in text:
+            extracted = root / "tmp" / "splash-1.7.7-arm64-macos26"
+            (extracted / "install").mkdir(parents=True, exist_ok=True)
+            (extracted / "python" / "bin").mkdir(parents=True, exist_ok=True)
+            (extracted / "install" / "models.py").touch()
+            (extracted / "release.json").write_text(json.dumps({"version": "1.7.7"}))
+        elif "-a 256" in text:
+            return 0, "a" * 64 + "\n", ""
+        return 0, "", ""
+
+    with (
+        patch("builtins.input", return_value="yes"),
+        patch.object(tools, "_splash_latest_release", return_value="1.7.7"),
+        patch.object(tools, "_download_splash_file", side_effect=download),
+        patch.object(
+            tools, "_build_sandbox_prefix", side_effect=_fake_sandbox_builder(sandbox_calls)
+        ),
+        patch.object(tools, "_run_sandboxed", side_effect=run_sandboxed),
+    ):
+        tools.cmd_tools_install("splash")
+
+    assert downloads == ["1.7.7/splash-1.7.7-arm64-macos26.tar.gz", "1.7.7/SHA256SUMS"]
+    assert sandbox_calls[0]["allow_network"] is True
+    assert tools._is_tool_installed("splash")
+    assert (root / "libexec" / "release.json").is_file()
+    binary = tools.get_splash_binary()
+    assert binary.is_file()
+    assert "launcher.py" in binary.read_text()
+    assert str(root / "libexec" / "python" / "bin" / "python3") in binary.read_text()
+    output = capsys.readouterr().out
+    assert "Splash install complete (1.7.7)" in output
+    assert "inference.backend: splash" in output
+    # Model management discovers the same managed executable for serving.
+    monkeypatch.setattr(model_splash.utils, "get_pid_dir", lambda: str(tmp_path / "splash"))
+
+
+def test_splash_install_refuses_archive_missing_from_checksums(tmp_path: Path, monkeypatch) -> None:
+    """A release archive not listed in SHA256SUMS is never extracted."""
+    root = tmp_path / "splash"
+    monkeypatch.setattr(tools, "get_splash_root", lambda: root)
+    monkeypatch.setattr(tools.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(tools.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(tools.shutil, "which", lambda _name: None)
+
+    def download(name: str, destination: Path) -> None:
+        if name.endswith("SHA256SUMS"):
+            destination.write_text(f"{'c' * 64}  unrelated.tar.gz\n")
+
+    sandbox_calls: list[dict] = []
+    with (
+        patch("builtins.input", return_value="yes"),
+        patch.object(tools, "_splash_latest_release", return_value="1.7.7"),
+        patch.object(tools, "_download_splash_file", side_effect=download),
+        patch.object(
+            tools, "_build_sandbox_prefix", side_effect=_fake_sandbox_builder(sandbox_calls)
+        ),
+        patch.object(tools, "_run_sandboxed") as run,
+    ):
+        with pytest.raises(RuntimeError, match="does not list"):
+            tools.cmd_tools_install("splash")
+
+    run.assert_not_called()
+    # Only the empty managed skeleton exists; no release contents were placed.
+    assert not any((root / "libexec").iterdir())
+
+
+def test_splash_install_rejects_checksum_mismatch(tmp_path: Path, monkeypatch) -> None:
+    """A digest that disagrees with the published checksum stops the install."""
+    root = tmp_path / "splash"
+    monkeypatch.setattr(tools, "get_splash_root", lambda: root)
+    monkeypatch.setattr(tools.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(tools.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(tools.shutil, "which", lambda _name: None)
+    sandbox_calls: list[dict] = []
+
+    def download(name: str, destination: Path) -> None:
+        if name.endswith("SHA256SUMS"):
+            destination.write_text(f"{'a' * 64}  splash-1.7.7-arm64-macos26.tar.gz\n")
+
+    def run_sandboxed(prefix: list[str], command: list[str], **kwargs) -> tuple[int, str, str]:
+        if "-a 256" in " ".join(command):
+            return 0, "f" * 64 + "\n", ""
+        return 0, "", ""
+
+    with (
+        patch("builtins.input", return_value="yes"),
+        patch.object(tools, "_splash_latest_release", return_value="1.7.7"),
+        patch.object(tools, "_download_splash_file", side_effect=download),
+        patch.object(
+            tools, "_build_sandbox_prefix", side_effect=_fake_sandbox_builder(sandbox_calls)
+        ),
+        patch.object(tools, "_run_sandboxed", side_effect=run_sandboxed),
+    ):
+        with pytest.raises(RuntimeError, match="checksum mismatch"):
+            tools.cmd_tools_install("splash")
+
+    # The managed skeleton exists but no release contents were placed into it.
+    assert not any((root / "libexec").iterdir())
+
+
+def test_splash_update_replaces_previous_release(tmp_path: Path, monkeypatch) -> None:
+    """Updating swaps libexec for the new release and rewrites the wrapper."""
+    root = tmp_path / "splash"
+    _create_splash_install(root, "1.7.6")
+    monkeypatch.setattr(tools, "get_splash_root", lambda: root)
+    monkeypatch.setattr(tools.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(tools.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(tools.shutil, "which", lambda _name: None)
+    sandbox_calls: list[dict] = []
+
+    def download(name: str, destination: Path) -> None:
+        if name.endswith("SHA256SUMS"):
+            destination.write_text(f"{'a' * 64}  splash-1.7.7-arm64-macos26.tar.gz\n")
+
+    def run_sandboxed(prefix: list[str], command: list[str], **kwargs) -> tuple[int, str, str]:
+        text = " ".join(command)
+        if "tar" in text and "-xzf" in text:
+            extracted = root / "tmp" / "splash-1.7.7-arm64-macos26"
+            (extracted / "install").mkdir(parents=True, exist_ok=True)
+            (extracted / "python" / "bin").mkdir(parents=True, exist_ok=True)
+            (extracted / "install" / "models.py").touch()
+            (extracted / "release.json").write_text(json.dumps({"version": "1.7.7"}))
+        elif "-a 256" in text:
+            return 0, "a" * 64 + "\n", ""
+        return 0, "", ""
+
+    with (
+        patch("builtins.input", return_value="yes"),
+        patch.object(tools, "_splash_latest_release", return_value="1.7.7"),
+        patch.object(tools, "_download_splash_file", side_effect=download),
+        patch.object(
+            tools, "_build_sandbox_prefix", side_effect=_fake_sandbox_builder(sandbox_calls)
+        ),
+        patch.object(tools, "_run_sandboxed", side_effect=run_sandboxed),
+    ):
+        tools.cmd_tools_update("splash")
+
+    assert tools._tool_version("splash") == "1.7.7"
+    # The previous release's engine binary is gone; the new release is in place.
+    assert (root / "libexec" / "release.json").is_file()
+    assert (root / "libexec" / "install" / "models.py").is_file()
+    assert not (root / "tmp" / "splash-1.7.7-arm64-macos26").exists()
+
+
+def test_splash_install_rejects_unsupported_release(tmp_path: Path, monkeypatch) -> None:
+    """A future installer-interface family is refused even if the archive verified."""
+    root = tmp_path / "splash"
+    monkeypatch.setattr(tools, "get_splash_root", lambda: root)
+    monkeypatch.setattr(tools.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(tools.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(tools.shutil, "which", lambda _name: None)
+    sandbox_calls: list[dict] = []
+
+    def download(name: str, destination: Path) -> None:
+        if name.endswith("SHA256SUMS"):
+            destination.write_text(f"{'a' * 64}  splash-2.0.0-arm64-macos26.tar.gz\n")
+
+    def run_sandboxed(prefix: list[str], command: list[str], **kwargs) -> tuple[int, str, str]:
+        text = " ".join(command)
+        if "tar" in text and "-xzf" in text:
+            extracted = root / "tmp" / "splash-2.0.0-arm64-macos26"
+            (extracted / "install").mkdir(parents=True, exist_ok=True)
+            (extracted / "python" / "bin").mkdir(parents=True, exist_ok=True)
+            (extracted / "install" / "models.py").touch()
+            (extracted / "release.json").write_text(json.dumps({"version": "2.0.0"}))
+        elif "-a 256" in text:
+            return 0, "a" * 64 + "\n", ""
+        return 0, "", ""
+
+    with (
+        patch("builtins.input", return_value="yes"),
+        patch.object(tools, "_splash_latest_release", return_value="2.0.0"),
+        patch.object(tools, "_download_splash_file", side_effect=download),
+        patch.object(
+            tools, "_build_sandbox_prefix", side_effect=_fake_sandbox_builder(sandbox_calls)
+        ),
+        patch.object(tools, "_run_sandboxed", side_effect=run_sandboxed),
+    ):
+        with pytest.raises(RuntimeError, match="unverified installer interface"):
+            tools.cmd_tools_install("splash")
+
+
+def test_splash_remove_deletes_only_managed_entries(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "splash"
+    _create_splash_install(root)
+    monkeypatch.setattr(tools, "get_splash_root", lambda: root)
+    sandbox_calls: list[dict] = []
+
+    def run_command(command: list[str], **kwargs) -> tuple[int, str, str]:
+        assert command[0] == "/usr/bin/arapuca"
+        assert command[1] == "run"
+        child = command[command.index("--") + 1 :]
+        assert child[0] == "/usr/bin/env"
+        assert child[1] == "PATH=/usr/bin"
+        rm_command = child[2:]
+        assert rm_command[0].endswith("/rm")
+        assert rm_command[1] == "-rf"
+        for entry in rm_command[2:]:
+            path = Path(entry)
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink(missing_ok=True)
+        return 0, "", ""
+
+    with (
+        patch("builtins.input", return_value="yes"),
+        patch.object(
+            tools, "_build_sandbox_prefix", side_effect=_fake_sandbox_builder(sandbox_calls)
+        ),
+        patch.object(tools.utils, "run_command", side_effect=run_command),
+        patch.object(Path, "rmdir", return_value=None),
+    ):
+        tools.cmd_tools_remove("splash")
+
+    assert not (root / "libexec").exists()
+    assert not (root / "bin").exists()
+
+
+def test_opencode_remove_deletes_only_managed_entries(tmp_path: Path, monkeypatch) -> None:
+    """Removing OpenCode keeps working when other managed tools are registered."""
+    from arkai import agent_opencode
+
+    root = tmp_path / "opencode"
+    binary = _create_opencode_install(root)
+    monkeypatch.setattr(agent_opencode, "get_install_dir", lambda: root)
+
+    def run_command(command: list[str], **kwargs) -> tuple[int, str, str]:
+        assert command[1] == "-rf"
+        for entry in command[2:]:
+            path = Path(entry)
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink(missing_ok=True)
+        return 0, "", ""
+
+    with (
+        patch("builtins.input", return_value="yes"),
+        patch.object(
+            tools, "_build_sandbox_prefix", return_value=([], {"env": "/usr/bin/env"}, {})
+        ),
+        patch.object(tools.utils, "run_command", side_effect=run_command),
+        patch.object(Path, "rmdir", return_value=None),
+    ):
+        tools.cmd_tools_remove("opencode")
+
+    # rmdir is a no-op under test; every managed entry must be gone.
+    assert not binary.exists()
+    assert not (root / "tmp").exists()
+    assert not (root / ".opencode").exists()

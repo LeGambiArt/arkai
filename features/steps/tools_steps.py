@@ -30,6 +30,11 @@ def step_managed_omp_installed(context):
     context.tools_is_installed = True
 
 
+@given("Arkai-managed Splash is installed")  # ty: ignore[call-non-callable]
+def step_managed_splash_installed(context):
+    context.tools_is_installed = True
+
+
 @given("arapuca is not available")  # ty: ignore[call-non-callable]
 def step_arapuca_unavailable(context):
     context.tools_arapuca_available = False
@@ -43,6 +48,23 @@ def step_run_tools_command(context, arguments):
 @when('I run the tools command with confirmation "{answer}" for "{arguments}"')  # ty: ignore[call-non-callable]
 def step_run_tools_command_with_confirmation(context, answer, arguments):
     _run_tools_command(context, arguments, answer)
+
+
+def _fake_splash_iterdir(path):
+    """List tracked fake files that exist under one directory."""
+    directory = str(path)
+    return [Path(entry) for entry in path._fake_children if str(entry).startswith(directory)]
+
+
+def _fake_splash_rename(context, source, target):
+    """Record a rename as bookkeeping instead of touching the filesystem."""
+    context.existing_files.add(str(target))
+    context.existing_files.discard(str(source))
+
+
+def _fake_splash_path_exists(context, path) -> bool:
+    """Report tracked fake files without touching the sandboxed filesystem."""
+    return str(path) in context.existing_files
 
 
 def _run_tools_command(context, arguments: str, answer: str = "yes") -> None:
@@ -76,7 +98,7 @@ def _run_tools_command(context, arguments: str, answer: str = "yes") -> None:
         prefix = [] if not context.tools_arapuca_available else ["/usr/bin/arapuca", "run", "--"]
         return (
             prefix,
-            {name: f"/sandbox/bin/{name}" for name in command_names},
+            {name: f"/sandbox/bin/{name}" for name in {*command_names, "shasum", "sha256sum"}},
             {"PATH": "/sandbox/bin", **(child_environment or {})},
         )
 
@@ -86,10 +108,25 @@ def _run_tools_command(context, arguments: str, answer: str = "yes") -> None:
             context.tools_is_installed = True
         elif context.tools_action == "remove":
             context.tools_is_installed = False
+        text = " ".join(str(part) for part in command)
+        if "tar" in text and "-xzf" in text:
+            # The real extraction creates the release tree; record it as tracked
+            # files instead of touching the sandboxed fake filesystem.
+            splash_root = tools.get_splash_root()
+            extracted = splash_root / "tmp" / "splash-1.7.7-arm64-macos26"
+            for name in ("install/models.py", "python/bin/python3", "release.json"):
+                context.existing_files.add(str(extracted / name))
+        elif "-a 256" in text:
+            context.tools_splash_verified = True
+            return 0, "a" * 64 + "\n", ""
         return 0, "", ""
 
     def download_installer(installer: Path) -> None:
         context.tools_installer_downloads.append(installer)
+
+    def download_splash_file(name: str, destination: Path) -> None:
+        context.tools_installer_downloads.append(destination)
+        context.existing_files.add(str(destination))
 
     patches = [
         patch.object(
@@ -100,6 +137,7 @@ def _run_tools_command(context, arguments: str, answer: str = "yes") -> None:
         patch.object(tools, "_ensure_install_root", return_value=root),
         patch.object(tools, "_ensure_managed_root", return_value=root),
         patch.object(tools, "_tool_root", return_value=root),
+        patch.object(tools, "get_splash_root", return_value=root),
         patch.object(
             tools, "_is_tool_installed", side_effect=lambda _name: context.tools_is_installed
         ),
@@ -114,7 +152,12 @@ def _run_tools_command(context, arguments: str, answer: str = "yes") -> None:
         patch.object(tools, "_strata_version", return_value="Strata 0.2.3"),
         patch.object(tools, "_pi_version", return_value="1.2.3"),
         patch.object(tools, "_omp_version", return_value="omp 2.0"),
+        patch.object(tools, "_splash_latest_release", return_value="1.7.7"),
+        patch.object(tools, "_download_splash_file", side_effect=download_splash_file),
+        patch.object(tools, "_splash_checksum", return_value="a" * 64),
+        patch.object(tools, "_splash_release", return_value="1.7.7"),
         patch.object(tools, "_opencode_version", return_value="opencode 1.0.0"),
+        patch.object(tools, "_splash_version", return_value="1.7.7"),
         patch.object(
             tools.shutil,
             "which",
@@ -139,6 +182,31 @@ def _run_tools_command(context, arguments: str, answer: str = "yes") -> None:
         ),
         patch("builtins.input", return_value=answer),
         patch.object(Path, "rmdir", return_value=None),
+        patch.object(
+            Path,
+            "rename",
+            new=lambda self, target: _fake_splash_rename(context, self, target),
+        ),
+        patch.object(tools.shutil, "rmtree", return_value=None),
+        patch.object(Path, "unlink", return_value=None),
+        patch.object(Path, "iterdir", new=lambda self: _fake_splash_iterdir(self)),
+        patch.object(
+            Path,
+            "write_text",
+            new=lambda self, _data, **_kwargs: context.existing_files.add(str(self)),
+        ),
+        patch.object(
+            Path,
+            "touch",
+            new=lambda self, **_kwargs: context.existing_files.add(str(self)),
+        ),
+        patch.object(Path, "chmod", return_value=None),
+        patch.object(
+            Path,
+            "exists",
+            new=lambda self: _fake_splash_path_exists(context, self),
+        ),
+        patch.object(Path, "is_file", new=lambda self: _fake_splash_path_exists(context, self)),
     ]
     with contextlib.ExitStack() as stack:
         for item in patches:
@@ -222,3 +290,14 @@ def step_opencode_installer_ran_with_managed_home(context):
         assert prefix[:2] == ["/usr/bin/arapuca", "run"]
         assert prefix[-1] == "--"
         assert kwargs["environment"]["HOME"] == str(root)
+
+
+@then("the Splash release archive was verified against its published checksum")  # ty: ignore[call-non-callable]
+def step_splash_archive_verified(context):
+    assert getattr(context, "tools_splash_verified", False)
+    checksum_commands = [
+        command
+        for _prefix, command, _kwargs in context.tools_external_calls
+        if "-a 256" in " ".join(str(part) for part in command)
+    ]
+    assert checksum_commands, "Splash checksum verification command did not run"

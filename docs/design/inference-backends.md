@@ -28,6 +28,12 @@ replace a service occupying the requested port. Strata is stricter about
 matching profiles and provisioning: Arkai checks the launch plan and
 requires explicit `--allow-provisioning` before downloads or engine setup.
 
+For Splash and Strata, the launch path prefers Arkai's managed tool
+installation (`arkai tools install`) over `PATH` discovery whenever
+`inference.path` is unset. The Splash installer interface is verified per
+release family (Splash 1.x) rather than a single patch version, and a
+mismatched family is refused.
+
 ## Implementation map
 
 - Registry/contract: `arkai/inference_backend.py`

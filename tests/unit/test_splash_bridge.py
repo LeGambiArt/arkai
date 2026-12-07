@@ -338,7 +338,7 @@ def test_load_api_verifies_package_and_import_root(tmp_path, monkeypatch):
         with pytest.raises(RuntimeError, match="unexpected"):
             splash_bridge.load_api(tmp_path)
     (tmp_path / "release.json").write_text('{"version":"2.0.0"}')
-    with pytest.raises(RuntimeError, match="1.1.0"):
+    with pytest.raises(RuntimeError, match="Splash 1.x"):
         splash_bridge.load_api(tmp_path)
 
 
@@ -374,6 +374,42 @@ def test_legacy_package_inventory_and_removal(native):
     bridge.remove("owner/legacy", None)
     assert not link.is_symlink()
     assert (target / "weights.bin").exists()
+
+
+def test_missing_legacy_module_refuses_packed_packages(native):
+    """Newer Splash releases without install.legacy keep managing selections."""
+    bridge, tmp = native
+    bridge.api.legacy = None
+    target = tmp / "hub/models--owner--legacy/snapshots" / ("c" * 40)
+    target.mkdir(parents=True)
+    (target / "weights.bin").write_bytes(b"weights")
+    (target / "manifest.json").write_text("{}")
+    link = bridge.models_root / "owner/legacy"
+    link.parent.mkdir()
+    link.symlink_to(target)
+
+    with pytest.raises(RuntimeError, match="Legacy Splash package format"):
+        bridge.list_models()
+    # The selection and its sources are untouched.
+    assert link.is_symlink()
+    assert (target / "weights.bin").exists()
+
+
+def test_load_api_treats_legacy_module_as_optional(tmp_path, monkeypatch):
+    """A release without install.legacy still loads the supported interface."""
+    (tmp_path / "release.json").write_text('{"version":"1.7.7"}')
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    paths = SimpleNamespace(ROOT=tmp_path)
+
+    def import_module(name: str):
+        if name == "install.legacy":
+            raise ImportError(name)
+        return paths if name == "install.paths" else SimpleNamespace()
+
+    with patch.object(splash_bridge.importlib, "import_module", side_effect=import_module):
+        api = splash_bridge.load_api(tmp_path)
+    assert api.legacy is None
+    assert api.paths.ROOT == tmp_path
 
 
 def test_external_assembly_and_unknown_selection_are_refused(native):
