@@ -70,6 +70,20 @@ def get_agent_path(cfg: dict) -> str:
     return utils.resolve_binary(agent_path)
 
 
+def _has_stored_sessions(session_data_home: Path) -> bool:
+    """Return whether OpenCode's isolated data home already holds native state."""
+    opencode_data = session_data_home / "opencode"
+    try:
+        return any(
+            path.is_file()
+            and not path.name.startswith(".")
+            and path.relative_to(opencode_data).parts[0] != "log"
+            for path in opencode_data.rglob("*")
+        )
+    except OSError:
+        return False
+
+
 def build_launch_spec(
     agent_path: str,
     cfg: dict,
@@ -311,7 +325,9 @@ def build_launch_spec(
     if prompt is not None:
         command.extend(["run", "--standalone", prompt])
     else:
-        if resume_session:
+        if resume_session and (
+            session_data_home is None or _has_stored_sessions(session_data_home)
+        ):
             command.append("--continue")
         command.append("--standalone")
     return AgentLaunchSpec(command, environment, cleanup_paths, working_directory=workdir)

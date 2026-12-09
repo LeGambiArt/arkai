@@ -50,7 +50,11 @@ formats are not interchangeable.
   services. A session is not pinned to the original model or server.
 - Native resume flags (`--continue`, `--resume`, `--session-id`) are
   passed only when the selected agent appears in `agents_used`; adapters
-  additionally withhold them when no native state is present.
+  additionally withhold them when no native state is present. For OMP,
+  the recorded `native_session_id` is verified against `native/omp-sessions/`
+  before passing `--resume`; if the cached session file was removed, Arkai
+  warns and resumes the newest surviving OMP session in that directory or
+  starts a fresh OMP session and refreshes `native_session_id`.
 - Prompt history follows the session where the agent stores it in the
   agent directory rather than the session: OMP's `history.db` is seeded
   from `native/omp-history/` before launch and copied back after the run

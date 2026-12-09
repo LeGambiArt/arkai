@@ -3,6 +3,7 @@
 import json
 import os
 import platform
+import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -16,6 +17,7 @@ from arkai.agent import AgentLaunchSpec, run_launch_spec
 OMP_INSTALLER_URL = "https://omp.sh/install"
 OMP_CONFIG_DIR = ".local/state/arkai/omp"
 _OMP_SPELLING_SETTINGS = {"typoDetection": False, "autocomplete": False}
+_OMP_SESSION_STEM_PREFIX = re.compile(r"^\d{4}-\d{2}-\d{2}T[^_]+_")
 _OMP_BUNDLED_PROVIDERS = frozenset(
     """
     aihubmix alibaba-singapore alibaba-us anthropic atlascloud avian azure baseten
@@ -557,7 +559,11 @@ def build_launch_spec(
 
     if native_session_dir is not None:
         command.extend(["--session-dir", str(native_session_dir)])
-        if resume_session and native_session_id:
+        if (
+            resume_session
+            and native_session_id
+            and _has_native_session(native_session_dir, native_session_id)
+        ):
             command.extend(["--resume", native_session_id])
     command.append("--profile")
     command.append("default")
@@ -585,15 +591,53 @@ def build_launch_spec(
     return AgentLaunchSpec(command, environment, cleanup_paths, working_directory=workdir)
 
 
+def _is_session_artifact(path: Path, session_dir: Path) -> bool:
+    """Return whether a file lives inside an OMP session's sidecar artifact directory."""
+    parent = path.parent
+    while parent != session_dir and parent != parent.parent:
+        if parent.with_name(f"{parent.name}.jsonl").is_file() or _OMP_SESSION_STEM_PREFIX.match(
+            parent.name
+        ):
+            return True
+        parent = parent.parent
+    return False
+
+
+def _stored_native_sessions(session_dir: Path) -> list[tuple[Path, str]]:
+    """Return ``(path, session_id)`` pairs for OMP sessions stored in ``session_dir``."""
+    sessions: list[tuple[Path, str]] = []
+    try:
+        candidates = list(session_dir.rglob("*.jsonl"))
+    except OSError:
+        return sessions
+    for path in candidates:
+        if not path.is_file() or path.name.startswith("."):
+            continue
+        if _is_session_artifact(path, session_dir):
+            continue
+        prefix, separator, session_id = path.stem.rpartition("_")
+        if prefix and separator and session_id:
+            sessions.append((path, session_id))
+    return sessions
+
+
+def _has_native_session(session_dir: Path, native_session_id: str) -> bool:
+    """Return whether ``native_session_id`` has a stored session file in ``session_dir``."""
+    return any(
+        session_id == native_session_id for _, session_id in _stored_native_sessions(session_dir)
+    )
+
+
 def _latest_native_session_id(session_dir: Path) -> str | None:
     """Return the newest OMP session ID stored in an Arkai-isolated directory."""
-    try:
-        session_files = [path for path in session_dir.rglob("*.jsonl") if path.is_file()]
-        session_file = max(session_files, key=lambda path: path.stat().st_mtime_ns)
-    except (OSError, ValueError):
+    sessions = _stored_native_sessions(session_dir)
+    if not sessions:
         return None
-    _, separator, session_id = session_file.stem.rpartition("_")
-    return session_id if separator and session_id else None
+    try:
+        _, session_id = max(sessions, key=lambda item: item[0].stat().st_mtime_ns)
+    except OSError:
+        return None
+    return session_id
 
 
 def _session_history_dir(session_dir: str | None) -> Path | None:
@@ -672,10 +716,27 @@ def start(
     if native_session_dir is not None:
         native_session_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         native_session_dir.chmod(0o700)
-        if resume_session and not native_session_id:
-            native_session_id = _latest_native_session_id(native_session_dir)
-            if native_session_id and session_record is not None:
-                session_record["native_session_id"] = native_session_id
+        if resume_session:
+            if native_session_id and not _has_native_session(native_session_dir, native_session_id):
+                fallback_id = _latest_native_session_id(native_session_dir)
+                if fallback_id:
+                    utils.warn(
+                        f"Cached OMP session '{native_session_id}' was not found; "
+                        f"resuming '{fallback_id}' instead."
+                    )
+                else:
+                    utils.warn(
+                        f"Cached OMP session '{native_session_id}' was not found; "
+                        "starting a new OMP session."
+                    )
+                native_session_id = fallback_id
+                if session_record is not None:
+                    session_record["native_session_id"] = native_session_id
+            elif not native_session_id:
+                native_session_id = _latest_native_session_id(native_session_dir)
+                if native_session_id and session_record is not None:
+                    session_record["native_session_id"] = native_session_id
+    resumed_native = bool(resume_session and native_session_dir is not None and native_session_id)
     from arkai.agent import _cloud_provider
 
     provider = _cloud_provider(cloud_services)
@@ -702,7 +763,7 @@ def start(
         cloud_services,
         cloud_model,
         session_dir,
-        resume_session,
+        resumed_native,
         native_session_id,
         cloud_config,
         cloud_api_environment,
@@ -720,10 +781,15 @@ def start(
             _persist_agent_history(agent_dir, history_dir)
             if provider == "custom":
                 shutil.rmtree(agent_dir, ignore_errors=True)
-    if native_session_dir is not None and not resume_session:
-        native_session_id = _latest_native_session_id(native_session_dir)
-        if native_session_id and session_record is not None:
-            session_record["native_session_id"] = native_session_id
+        if native_session_dir is not None and session_record is not None:
+            if not resumed_native or (
+                native_session_id and not _has_native_session(native_session_dir, native_session_id)
+            ):
+                captured_id = _latest_native_session_id(native_session_dir)
+                if captured_id is not None:
+                    session_record["native_session_id"] = captured_id
+                elif "native_session_id" in session_record:
+                    session_record["native_session_id"] = None
     return result
 
 

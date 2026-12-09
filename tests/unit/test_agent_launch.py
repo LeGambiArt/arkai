@@ -1,6 +1,7 @@
 """Tests for agent launch specification construction and execution."""
 
 import json
+import os
 import shutil
 import stat
 from pathlib import Path
@@ -2402,6 +2403,9 @@ def test_opencode_session_uses_persistent_data_home_and_continues(
     """OpenCode stores each Arkai session separately and resumes its last thread."""
     config_dir = tmp_path / "arkai-config"
     native_dir = tmp_path / "native"
+    opencode_data = native_dir / "opencode"
+    opencode_data.mkdir(parents=True)
+    (opencode_data / "opencode.db").write_bytes(b"sqlite")
 
     def get_config_dir() -> Path:
         config_dir.mkdir(parents=True, exist_ok=True)
@@ -2424,6 +2428,40 @@ def test_opencode_session_uses_persistent_data_home_and_continues(
     assert spec.command == ["/agent", "--continue", "--standalone"]
     assert native_dir.is_dir()
     assert native_dir not in spec.cleanup_paths
+    for path in spec.cleanup_paths:
+        path.unlink(missing_ok=True)
+
+
+def test_opencode_withholds_continue_without_stored_native_state(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """OpenCode omits --continue when its native store is empty or holds only logs."""
+    config_dir = tmp_path / "arkai-config"
+    native_dir = tmp_path / "native"
+    (native_dir / "omp-sessions").mkdir(parents=True)
+    (native_dir / "omp-sessions" / "2026-12-09T00-00-00_omp-id.jsonl").write_text("{}\n")
+    (native_dir / "opencode" / "log").mkdir(parents=True)
+    (native_dir / "opencode" / "log" / "2026-12-09.log").write_text("startup\n")
+
+    def get_config_dir() -> Path:
+        config_dir.mkdir(parents=True, exist_ok=True)
+        return config_dir
+
+    monkeypatch.setattr(agent_opencode, "_get_config_dir", get_config_dir)
+    monkeypatch.setattr(agent_opencode, "_prepare_tui_config", lambda *_: None)
+
+    spec = agent_opencode.build_launch_spec(
+        "/agent",
+        _cfg(),
+        None,
+        False,
+        str(tmp_path),
+        session_dir=str(native_dir),
+        resume_session=True,
+    )
+
+    assert spec.environment["XDG_DATA_HOME"] == str(native_dir)
+    assert spec.command == ["/agent", "--standalone"]
     for path in spec.cleanup_paths:
         path.unlink(missing_ok=True)
 
@@ -2524,6 +2562,9 @@ def test_pi_and_omp_resume_from_persistent_session_directories(tmp_path: Path, m
     assert "--continue" in pi_spec.command
 
     omp_agent_dir = tmp_path / "omp-agent"
+    omp_session_dir = native_dir / "omp-sessions"
+    omp_session_dir.mkdir(parents=True)
+    (omp_session_dir / "2026-10-22T00-00-00_omp-native-id.jsonl").write_text("{}\n")
     monkeypatch.setattr(agent_omp, "get_agent_dir", lambda: omp_agent_dir)
     omp_spec = agent_omp.build_launch_spec(
         "/omp",
@@ -2535,12 +2576,10 @@ def test_pi_and_omp_resume_from_persistent_session_directories(tmp_path: Path, m
         resume_session=True,
         native_session_id="omp-native-id",
     )
-    assert omp_spec.command[omp_spec.command.index("--session-dir") + 1] == str(
-        native_dir / "omp-sessions"
-    )
+    assert omp_spec.command[omp_spec.command.index("--session-dir") + 1] == str(omp_session_dir)
     assert "--resume" in omp_spec.command
     assert omp_spec.command[omp_spec.command.index("--resume") + 1] == "omp-native-id"
-    assert (native_dir / "omp-sessions").is_dir()
+    assert omp_session_dir.is_dir()
 
 
 def test_pi_and_omp_withhold_resume_flags_without_stored_native_state(
@@ -2548,7 +2587,8 @@ def test_pi_and_omp_withhold_resume_flags_without_stored_native_state(
 ) -> None:
     """A shared record without native state for the agent starts a fresh thread."""
     native_dir = tmp_path / "native"
-    native_dir.mkdir(parents=True)
+    (native_dir / "pi-sessions" / "empty-subdir").mkdir(parents=True)
+    (native_dir / "pi-sessions" / ".session.jsonl.lock").write_text("")
     monkeypatch.setattr(agent_pi, "get_agent_dir", lambda: tmp_path / "pi-agent")
     pi_spec = agent_pi.build_launch_spec(
         "/pi", _cfg(), None, False, str(tmp_path), session_dir=str(native_dir), resume_session=True
@@ -2574,6 +2614,182 @@ def test_pi_and_omp_withhold_resume_flags_without_stored_native_state(
         native_dir / "omp-sessions"
     )
     assert "--resume" not in omp_spec.command
+
+    stale_spec = agent_omp.build_launch_spec(
+        "/omp",
+        _cfg(),
+        None,
+        False,
+        str(tmp_path),
+        session_dir=str(native_dir),
+        resume_session=True,
+        native_session_id="removed-session-id",
+    )
+    assert "--resume" not in stale_spec.command
+
+
+def test_omp_starts_fresh_and_recovers_when_cached_session_was_removed(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Missing cached OMP sessions warn, omit --resume, and record the new session ID."""
+    native_dir = tmp_path / "native"
+    omp_agent_dir = tmp_path / "omp-agent"
+    monkeypatch.setattr(agent_omp, "get_agent_dir", lambda: omp_agent_dir)
+    session_record: dict = {"native_session_id": "01a24d03-1293-7642-bdff-ba037abe2591"}
+
+    def finish_fresh_session(spec, capture_stdout=False):
+        assert "--resume" not in spec.command
+        session_dir = Path(spec.command[spec.command.index("--session-dir") + 1])
+        (session_dir / "2026-12-09T14-00-00Z_new-omp-id.jsonl").write_text(
+            '{"type":"session","id":"new-omp-id"}\n'
+        )
+        return None
+
+    with (
+        patch.object(agent_omp, "run_launch_spec", side_effect=finish_fresh_session),
+        patch.object(agent_omp.utils, "warn") as warn,
+    ):
+        agent_omp.start(
+            "/omp",
+            _cfg(),
+            None,
+            False,
+            str(tmp_path),
+            session_dir=str(native_dir),
+            resume_session=True,
+            native_session_id=session_record["native_session_id"],
+            session_record=session_record,
+        )
+
+    warn.assert_called_once()
+    assert "01a24d03-1293-7642-bdff-ba037abe2591" in warn.call_args.args[0]
+    assert "starting a new OMP session" in warn.call_args.args[0]
+    assert session_record["native_session_id"] == "new-omp-id"
+
+
+def test_omp_clears_stale_native_session_id_if_fallback_exits_without_session(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A stale OMP native_session_id is cleared even when the fallback run fails early."""
+    native_dir = tmp_path / "native"
+    omp_agent_dir = tmp_path / "omp-agent"
+    monkeypatch.setattr(agent_omp, "get_agent_dir", lambda: omp_agent_dir)
+    session_record: dict = {"native_session_id": "stale-omp-id"}
+
+    with (
+        patch.object(agent_omp, "run_launch_spec", side_effect=RuntimeError("interrupted")),
+        patch.object(agent_omp.utils, "warn"),
+        pytest.raises(RuntimeError, match="interrupted"),
+    ):
+        agent_omp.start(
+            "/omp",
+            _cfg(),
+            None,
+            False,
+            str(tmp_path),
+            session_dir=str(native_dir),
+            resume_session=True,
+            native_session_id="stale-omp-id",
+            session_record=session_record,
+        )
+
+    assert session_record["native_session_id"] is None
+
+
+def test_omp_falls_back_to_surviving_cached_session_when_recorded_id_missing(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """When the recorded OMP session is gone but another survives, resume the surviving one."""
+    native_dir = tmp_path / "native"
+    omp_session_dir = native_dir / "omp-sessions"
+    omp_session_dir.mkdir(parents=True)
+    (omp_session_dir / "2026-12-09T14-00-00Z_surviving-id.jsonl").write_text(
+        '{"type":"session","id":"surviving-id"}\n'
+    )
+    omp_agent_dir = tmp_path / "omp-agent"
+    monkeypatch.setattr(agent_omp, "get_agent_dir", lambda: omp_agent_dir)
+    session_record: dict = {"native_session_id": "deleted-id"}
+
+    with (
+        patch.object(agent_omp, "run_launch_spec", return_value=None) as run,
+        patch.object(agent_omp.utils, "warn") as warn,
+    ):
+        agent_omp.start(
+            "/omp",
+            _cfg(),
+            None,
+            False,
+            str(tmp_path),
+            session_dir=str(native_dir),
+            resume_session=True,
+            native_session_id="deleted-id",
+            session_record=session_record,
+        )
+
+    command = run.call_args.args[0].command
+    assert command[command.index("--resume") + 1] == "surviving-id"
+    assert session_record["native_session_id"] == "surviving-id"
+    warn.assert_called_once()
+    assert "deleted-id" in warn.call_args.args[0]
+    assert "surviving-id" in warn.call_args.args[0]
+
+
+def test_omp_ignores_sidecar_and_orphaned_artifact_jsonl_files(tmp_path: Path) -> None:
+    """Sidecar changes.jsonl, subagent artifacts, and lockfiles are never treated as sessions."""
+    omp_session_dir = tmp_path / "omp-sessions"
+    main_stem = "2026-12-09T13-09-07-667Z_main-session-id"
+    main_file = omp_session_dir / f"{main_stem}.jsonl"
+    artifact_dir = omp_session_dir / main_stem
+    orphaned_artifact_dir = omp_session_dir / "2026-12-08T10-00-00-000Z_deleted-session-id"
+    artifact_dir.mkdir(parents=True)
+    orphaned_artifact_dir.mkdir(parents=True)
+    main_file.write_text('{"type":"session","id":"main-session-id"}\n')
+    os.utime(main_file, (1_700_000_000, 1_700_000_000))
+
+    # Write newer non-session files that must be ignored.
+    changes_file = artifact_dir / "changes.jsonl"
+    subagent_file = artifact_dir / "Run_Subagent.jsonl"
+    orphan_subagent_file = orphaned_artifact_dir / "Run_Orphan.jsonl"
+    hidden_file = omp_session_dir / ".2026-12-09T13-09-07-667Z_hidden-id.jsonl"
+    for extra in (changes_file, subagent_file, orphan_subagent_file, hidden_file):
+        extra.write_text("{}\n")
+        os.utime(extra, (1_800_000_000, 1_800_000_000))
+
+    assert agent_omp._latest_native_session_id(omp_session_dir) == "main-session-id"
+    assert agent_omp._has_native_session(omp_session_dir, "main-session-id") is True
+    assert agent_omp._has_native_session(omp_session_dir, "Subagent") is False
+    assert agent_omp._has_native_session(omp_session_dir, "Orphan") is False
+    assert agent_omp._has_native_session(omp_session_dir, "hidden-id") is False
+    assert agent_omp._has_native_session(omp_session_dir, "deleted-session-id") is False
+
+
+def test_omp_artifact_detection_preserves_dots_in_directory_names(tmp_path: Path) -> None:
+    """Dotted directory names are matched literally rather than rewritten with with_suffix."""
+    omp_session_dir = tmp_path / "omp-sessions"
+
+    # Dotted session stem whose sidecar directory matches `<name>.jsonl`, not `<before-dot>.jsonl`.
+    dotted_stem = "v1.2_dotted-session-id"
+    dotted_file = omp_session_dir / f"{dotted_stem}.jsonl"
+    dotted_artifact_dir = omp_session_dir / dotted_stem
+    dotted_artifact_dir.mkdir(parents=True)
+    dotted_file.write_text('{"type":"session","id":"dotted-session-id"}\n')
+    dotted_subagent = dotted_artifact_dir / "Run_DottedSubagent.jsonl"
+    dotted_subagent.write_text("{}\n")
+    os.utime(dotted_file, (1_700_000_000, 1_700_000_000))
+    os.utime(dotted_subagent, (1_800_000_000, 1_800_000_000))
+
+    # Dotted bucket directory alongside an unrelated `project.jsonl` must still be scanned.
+    (omp_session_dir / "project.jsonl").write_text("{}\n")
+    dotted_bucket = omp_session_dir / "project.v1"
+    dotted_bucket.mkdir(parents=True)
+    bucket_session = dotted_bucket / "2026-12-09T14-00-00.500Z_bucket-session-id.jsonl"
+    bucket_session.write_text('{"type":"session","id":"bucket-session-id"}\n')
+    os.utime(bucket_session, (1_750_000_000, 1_750_000_000))
+
+    assert agent_omp._has_native_session(omp_session_dir, "dotted-session-id") is True
+    assert agent_omp._has_native_session(omp_session_dir, "DottedSubagent") is False
+    assert agent_omp._has_native_session(omp_session_dir, "bucket-session-id") is True
+    assert agent_omp._latest_native_session_id(omp_session_dir) == "bucket-session-id"
 
 
 def test_omp_captures_native_session_id_after_interactive_exit(tmp_path: Path, monkeypatch) -> None:

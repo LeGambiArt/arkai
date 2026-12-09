@@ -15,7 +15,7 @@ from unittest.mock import MagicMock, patch
 
 from behave import given, then, when
 
-from arkai import agent, agent_opencode, agent_session, inference, tools, utils, wtmcp
+from arkai import agent, agent_omp, agent_opencode, agent_session, inference, tools, utils, wtmcp
 
 _PI_NODE_AVAILABLE = shutil.which("node") is not None
 _POSIX_PTY_AVAILABLE = os.name == "posix"
@@ -1179,6 +1179,94 @@ def step_directory_session_was_reset(context):
     assert dispatched["resume_session"] is False, "reset dispatch resumed an existing record"
     assert dispatched["session"]["id"] != context.reset_saved_id, "reset reused the deleted record"
     assert context.reset_deleted, "the directory session record was not deleted"
+
+
+@given("a saved Arkai OMP session whose cached native session was removed")  # ty: ignore[call-non-callable]
+def step_saved_omp_session_with_removed_cache(context):
+    """Record a stale OMP native session ID to seed an isolated session store."""
+    context.omp_missing_cache_session_id = "01a24d03-1293-7642-bdff-ba037abe2591"
+
+
+@when(
+    'I run "arkai agent start --agent omp --no-sandbox" in a TTY '
+    "against the isolated OMP session store"
+)  # ty: ignore[call-non-callable]
+def step_run_omp_with_removed_cache(context):
+    """Run arkai agent start for OMP against a real isolated store with empty omp-sessions."""
+
+    @contextmanager
+    def fake_agent_context(**kwargs):
+        yield agent.AgentContext(
+            cfg={"agent": {"name": "omp"}, "inference": {"model": "test-model", "port": 8081}},
+            agent_name="omp",
+            agent_path="/usr/local/bin/omp",
+            use_sandbox=False,
+            workdir=kwargs["sandbox_cwd"],
+        )
+
+    filesystem_patches = [
+        context.exists_patch,
+        context.open_patch,
+        context.makedirs_patch,
+        context.mkdir_patch,
+        context.path_mkdir_patch,
+        context.glob_patch,
+        context.listdir_patch,
+        context.remove_patch,
+    ]
+    for filesystem_patch in filesystem_patches:
+        filesystem_patch.stop()
+
+    root = Path(tempfile.mkdtemp(prefix="arkai-behave-omp-cache-"))
+    sessions_dir = root / "agent-sessions"
+    omp_agent_dir = root / "omp-agent"
+    captured_commands: list[list[str]] = []
+
+    def fake_run_launch_spec(spec, capture_stdout=False):
+        captured_commands.append(list(spec.command))
+        session_dir = Path(spec.command[spec.command.index("--session-dir") + 1])
+        (session_dir / "2026-12-09T14-00-00Z_recovered-omp-id.jsonl").write_text(
+            '{"type":"session","id":"recovered-omp-id"}\n',
+            encoding="utf-8",
+        )
+        return None
+
+    try:
+        with patch.object(agent_session, "get_sessions_dir", lambda: sessions_dir):
+            saved = agent_session.create_session("omp", None, os.getcwd(), {"no_sandbox": True})
+            saved["agents_used"] = ["omp"]
+            saved["native_session_id"] = context.omp_missing_cache_session_id
+            agent_session.save_session(saved)
+        with (
+            patch.object(sys.stdin, "isatty", return_value=True),
+            patch.object(agent_session, "get_sessions_dir", lambda: sessions_dir),
+            patch.object(agent_omp, "get_agent_dir", lambda: omp_agent_dir),
+            patch.object(agent_omp, "run_launch_spec", side_effect=fake_run_launch_spec),
+            patch.object(agent, "_agent_context", side_effect=fake_agent_context),
+        ):
+            context.run_command(["arkai", "agent", "start", "--agent", "omp", "--no-sandbox"])
+        with patch.object(agent_session, "get_sessions_dir", lambda: sessions_dir):
+            context.omp_missing_cache_reloaded = agent_session.load_session(saved["id"])
+    finally:
+        for filesystem_patch in filesystem_patches:
+            filesystem_patch.start()
+        shutil.rmtree(root, ignore_errors=True)
+    context.omp_missing_cache_command = captured_commands[0] if captured_commands else []
+
+
+@then("OMP started without a resume flag and recorded the new native session ID")  # ty: ignore[call-non-callable]
+def step_omp_started_without_resume_and_recorded_new_id(context):
+    """Verify OMP bypassed the missing cached session and saved the newly created ID."""
+    assert context.exit_code == 0, context.stderr
+    assert context.omp_missing_cache_command, "OMP launch spec was not executed"
+    assert "--resume" not in context.omp_missing_cache_command, (
+        f"Unexpected --resume in command: {context.omp_missing_cache_command}"
+    )
+    assert context.omp_missing_cache_session_id in context.stderr, (
+        f"Expected warning for missing session in stderr: {context.stderr}"
+    )
+    assert context.omp_missing_cache_reloaded is not None
+    assert context.omp_missing_cache_reloaded["native_session_id"] == "recovered-omp-id"
 
 
 @when('I run "arkai agent start" with stdin piped')  # ty: ignore[call-non-callable]

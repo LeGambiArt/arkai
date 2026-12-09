@@ -170,6 +170,12 @@ Feature: Agent Execution
     Then the exit code is 0
     And the shared session is reused with the requested agent
 
+  Scenario: OMP starts fresh when its cached native session was removed
+    Given a saved Arkai OMP session whose cached native session was removed
+    When I run "arkai agent start --agent omp --no-sandbox" in a TTY against the isolated OMP session store
+    Then the exit code is 0
+    And OMP started without a resume flag and recorded the new native session ID
+
   Scenario: Pi installation can be cancelled
     When I cancel the pi agent installation
     Then the pi agent installation was not run

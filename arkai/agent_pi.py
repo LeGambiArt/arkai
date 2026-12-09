@@ -604,7 +604,10 @@ def _prepare_agent_dir(cfg: dict, wtmcp_port: int | None) -> str:
 def _has_stored_sessions(session_dir: Path) -> bool:
     """Return whether Pi's isolated session directory already holds sessions."""
     try:
-        return any(session_dir.iterdir())
+        return any(
+            path.is_file() and not path.name.startswith(".")
+            for path in session_dir.rglob("*.jsonl")
+        )
     except OSError:
         return False
 
