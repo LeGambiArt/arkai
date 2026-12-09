@@ -3,7 +3,9 @@
 import json
 import os
 import shutil
+import sqlite3
 import stat
+from collections.abc import Sequence
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -2397,15 +2399,33 @@ def test_sandbox_expands_home_prefixes_in_volumes_and_environment(
     assert environment["LITERAL"] == "~other/cache"
 
 
+def _write_opencode_db(
+    db_path: Path,
+    rows: Sequence[tuple[str, str | None, int | None]],
+    table: str = "session_v2",
+) -> None:
+    """Create a minimal OpenCode SQLite database with the requested session rows."""
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            f"CREATE TABLE {table} (id TEXT PRIMARY KEY, parent_id TEXT, time_archived INTEGER)"
+        )
+        conn.executemany(
+            f"INSERT INTO {table} (id, parent_id, time_archived) VALUES (?, ?, ?)",
+            rows,
+        )
+
+
 def test_opencode_session_uses_persistent_data_home_and_continues(
     tmp_path: Path, monkeypatch
 ) -> None:
     """OpenCode stores each Arkai session separately and resumes its last thread."""
     config_dir = tmp_path / "arkai-config"
     native_dir = tmp_path / "native"
-    opencode_data = native_dir / "opencode"
-    opencode_data.mkdir(parents=True)
-    (opencode_data / "opencode.db").write_bytes(b"sqlite")
+    _write_opencode_db(
+        native_dir / "opencode" / "opencode.db",
+        [("ses_active123", None, None)],
+    )
 
     def get_config_dir() -> Path:
         config_dir.mkdir(parents=True, exist_ok=True)
@@ -2435,7 +2455,7 @@ def test_opencode_session_uses_persistent_data_home_and_continues(
 def test_opencode_withholds_continue_without_stored_native_state(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """OpenCode omits --continue when its native store is empty or holds only logs."""
+    """OpenCode omits --continue when its native store has no resumable sessions."""
     config_dir = tmp_path / "arkai-config"
     native_dir = tmp_path / "native"
     (native_dir / "omp-sessions").mkdir(parents=True)
@@ -2464,6 +2484,74 @@ def test_opencode_withholds_continue_without_stored_native_state(
     assert spec.command == ["/agent", "--standalone"]
     for path in spec.cleanup_paths:
         path.unlink(missing_ok=True)
+
+
+def test_opencode_withholds_continue_when_database_has_no_resumable_sessions(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """An empty, archived-only, child-only, or corrupt opencode.db never triggers --continue."""
+    config_dir = tmp_path / "arkai-config"
+
+    def get_config_dir() -> Path:
+        config_dir.mkdir(parents=True, exist_ok=True)
+        return config_dir
+
+    monkeypatch.setattr(agent_opencode, "_get_config_dir", get_config_dir)
+    monkeypatch.setattr(agent_opencode, "_prepare_tui_config", lambda *_: None)
+
+    cases = [
+        ("empty", []),
+        ("archived-only", [("ses_archived", None, 1_700_000_000)]),
+        ("child-only", [("ses_child", "ses_parent", None)]),
+    ]
+    for label, rows in cases:
+        native_dir = tmp_path / label
+        _write_opencode_db(native_dir / "opencode" / "opencode.db", rows)
+        spec = agent_opencode.build_launch_spec(
+            "/agent",
+            _cfg(),
+            None,
+            False,
+            str(tmp_path),
+            session_dir=str(native_dir),
+            resume_session=True,
+        )
+        assert spec.command == ["/agent", "--standalone"], label
+        for path in spec.cleanup_paths:
+            path.unlink(missing_ok=True)
+
+    corrupt_dir = tmp_path / "corrupt"
+    (corrupt_dir / "opencode").mkdir(parents=True)
+    (corrupt_dir / "opencode" / "opencode.db").write_bytes(b"not a sqlite db")
+    corrupt_spec = agent_opencode.build_launch_spec(
+        "/agent",
+        _cfg(),
+        None,
+        False,
+        str(tmp_path),
+        session_dir=str(corrupt_dir),
+        resume_session=True,
+    )
+    assert corrupt_spec.command == ["/agent", "--standalone"]
+    for path in corrupt_spec.cleanup_paths:
+        path.unlink(missing_ok=True)
+
+
+def test_opencode_detects_v1_sqlite_and_legacy_json_sessions(tmp_path: Path) -> None:
+    """OpenCode session detection supports both v1 SQLite and legacy JSON storage."""
+    v1_dir = tmp_path / "v1-sqlite"
+    _write_opencode_db(
+        v1_dir / "opencode" / "opencode.db",
+        [("ses_v1", None, None)],
+        table="session",
+    )
+    assert agent_opencode._has_stored_sessions(v1_dir) is True
+
+    legacy_dir = tmp_path / "v1-json"
+    session_file = legacy_dir / "opencode" / "storage" / "session" / "proj" / "ses_legacy.json"
+    session_file.parent.mkdir(parents=True)
+    session_file.write_text("{}\n")
+    assert agent_opencode._has_stored_sessions(legacy_dir) is True
 
 
 def test_claude_uses_stable_native_id_for_start_and_resume() -> None:

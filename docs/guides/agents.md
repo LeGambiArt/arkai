@@ -11,8 +11,10 @@ hf:ibm-granite/granite-4.1-8b-GGUF
 ```
 
 The supported agent names are `opencode`, `crush`, `claude`, `codex`,
-`pi`, and `omp`. Their own executables must be installed, except for Pi
-and OMP which can also be installed with [`arkai tools`](tools.md).
+`pi`, and `omp`. Their own executables must be installed, except for Pi,
+OMP, and OpenCode which can also be installed with
+[`arkai tools`](tools.md). When `agent.path` is unset, OpenCode prefers
+the Arkai-managed installation and falls back to `opencode` on `PATH`.
 
 For a non-interactive run, use `arkai agent prompt`:
 

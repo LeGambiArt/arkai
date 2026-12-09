@@ -17,7 +17,9 @@ the plain `/install` URL serves the OpenCode 1 line only, which refuses
 versions ≥ 2 and would pin old releases. OpenCode's installer hardcodes
 `$HOME/.opencode/bin`, so Arkai redirects HOME into the managed root for the
 installer and passes `--no-modify-path` to keep the redirected home's shell
-configs untouched.
+configs untouched. When `agent.path` is unset, `agent_opencode.get_agent_path()`
+prefers the Arkai-managed OpenCode executable and falls back to `opencode` on
+`PATH` if no managed install is present.
 Install and update operations request confirmation and execute through the
 configured sandbox with a constrained set of host utilities and runtime
 paths. When the configured Arapuca executable cannot be resolved, Arkai

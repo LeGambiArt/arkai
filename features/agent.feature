@@ -176,6 +176,18 @@ Feature: Agent Execution
     Then the exit code is 0
     And OMP started without a resume flag and recorded the new native session ID
 
+  Scenario: OpenCode falls back to the system binary when not installed as an Arkai tool
+    Given a valid .arkai.yaml file
+    When I run "arkai agent start --agent opencode --no-mcp --no-sandbox" in a TTY without an Arkai-managed OpenCode install
+    Then the exit code is 0
+    And the system OpenCode executable was launched
+
+  Scenario: OpenCode omits --continue when its native database has no resumable sessions
+    Given a saved Arkai OpenCode session with an empty OpenCode database
+    When I run "arkai agent start --agent opencode --no-mcp --no-sandbox" in a TTY against the isolated OpenCode session store
+    Then the exit code is 0
+    And OpenCode started without a continue flag
+
   Scenario: Pi installation can be cancelled
     When I cancel the pi agent installation
     Then the pi agent installation was not run

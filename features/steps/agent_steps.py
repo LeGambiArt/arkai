@@ -5,6 +5,7 @@ import os
 import pty
 import shlex
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -1267,6 +1268,175 @@ def step_omp_started_without_resume_and_recorded_new_id(context):
     )
     assert context.omp_missing_cache_reloaded is not None
     assert context.omp_missing_cache_reloaded["native_session_id"] == "recovered-omp-id"
+
+
+@when(
+    'I run "arkai agent start --agent opencode --no-mcp --no-sandbox" in a TTY '
+    "without an Arkai-managed OpenCode install"
+)  # ty: ignore[call-non-callable]
+def step_run_opencode_without_managed_install(context):
+    """Run arkai agent start for OpenCode when only a system binary is on PATH."""
+    filesystem_patches = [
+        context.exists_patch,
+        context.open_patch,
+        context.makedirs_patch,
+        context.mkdir_patch,
+        context.path_mkdir_patch,
+        context.glob_patch,
+        context.listdir_patch,
+        context.remove_patch,
+    ]
+    for filesystem_patch in filesystem_patches:
+        filesystem_patch.stop()
+
+    root = Path(tempfile.mkdtemp(prefix="arkai-behave-opencode-fallback-"))
+    managed_core_dir = root / "managed" / ".opencode" / "bin"
+    sessions_dir = root / "agent-sessions"
+    config_dir = root / "sessions"
+    system_bin_dir = root / "system-bin"
+    system_bin_dir.mkdir(parents=True)
+    system_opencode = system_bin_dir / "opencode"
+    system_opencode.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    system_opencode.chmod(0o755)
+    context.system_opencode_path = str(system_opencode)
+    captured_commands: list[list[str]] = []
+
+    def fake_run_launch_spec(spec, capture_stdout=False):
+        captured_commands.append(list(spec.command))
+        return None
+
+    cfg = {
+        "agent": {"name": "opencode", "mcp": False},
+        "inference": {"model": "test-model", "port": 8081},
+        "sandbox": {"enabled": False},
+    }
+    try:
+        with (
+            patch.object(sys.stdin, "isatty", return_value=True),
+            patch.object(agent.config, "load_config", return_value=cfg),
+            patch.object(agent.config, "validate_config", return_value=True),
+            patch.object(agent.inference, "is_inference_running", return_value=True),
+            patch.object(agent.inference, "get_inference_model", return_value="test-model"),
+            patch.object(agent_session, "get_sessions_dir", lambda: sessions_dir),
+            patch.object(agent_opencode, "get_core_dir", lambda: managed_core_dir),
+            patch.object(agent_opencode, "_get_config_dir", lambda: config_dir),
+            patch.object(agent_opencode, "_prepare_tui_config", return_value=None),
+            patch.object(agent_opencode, "run_launch_spec", side_effect=fake_run_launch_spec),
+            patch.object(
+                agent_opencode.utils.shutil,
+                "which",
+                side_effect=lambda name: str(system_opencode) if name == "opencode" else None,
+            ),
+        ):
+            config_dir.mkdir(parents=True, exist_ok=True)
+            context.run_command(
+                ["arkai", "agent", "start", "--agent", "opencode", "--no-mcp", "--no-sandbox"]
+            )
+    finally:
+        for filesystem_patch in filesystem_patches:
+            filesystem_patch.start()
+        shutil.rmtree(root, ignore_errors=True)
+    context.opencode_fallback_command = captured_commands[0] if captured_commands else []
+
+
+@then("the system OpenCode executable was launched")  # ty: ignore[call-non-callable]
+def step_system_opencode_executable_launched(context):
+    """Verify OpenCode resolved to the system binary on PATH."""
+    assert context.exit_code == 0, context.stderr
+    assert context.opencode_fallback_command, "OpenCode launch spec was not executed"
+    assert context.opencode_fallback_command[0] == context.system_opencode_path, (
+        f"Expected {context.system_opencode_path}, got {context.opencode_fallback_command}"
+    )
+
+
+@given("a saved Arkai OpenCode session with an empty OpenCode database")  # ty: ignore[call-non-callable]
+def step_saved_opencode_session_with_empty_db(context):
+    """Mark that the isolated OpenCode store should seed a zero-session opencode.db."""
+    context.opencode_empty_db_scenario = True
+
+
+@when(
+    'I run "arkai agent start --agent opencode --no-mcp --no-sandbox" in a TTY '
+    "against the isolated OpenCode session store"
+)  # ty: ignore[call-non-callable]
+def step_run_opencode_against_empty_db(context):
+    """Run arkai agent start for OpenCode when opencode.db exists with zero sessions."""
+
+    @contextmanager
+    def fake_agent_context(**kwargs):
+        yield agent.AgentContext(
+            cfg={"agent": {"name": "opencode"}, "inference": {"model": "test-model", "port": 8081}},
+            agent_name="opencode",
+            agent_path="/usr/local/bin/opencode",
+            use_sandbox=False,
+            workdir=kwargs["sandbox_cwd"],
+        )
+
+    filesystem_patches = [
+        context.exists_patch,
+        context.open_patch,
+        context.makedirs_patch,
+        context.mkdir_patch,
+        context.path_mkdir_patch,
+        context.glob_patch,
+        context.listdir_patch,
+        context.remove_patch,
+    ]
+    for filesystem_patch in filesystem_patches:
+        filesystem_patch.stop()
+
+    root = Path(tempfile.mkdtemp(prefix="arkai-behave-opencode-empty-db-"))
+    sessions_dir = root / "agent-sessions"
+    config_dir = root / "sessions"
+    captured_commands: list[list[str]] = []
+
+    def fake_run_launch_spec(spec, capture_stdout=False):
+        captured_commands.append(list(spec.command))
+        return None
+
+    try:
+        with patch.object(agent_session, "get_sessions_dir", lambda: sessions_dir):
+            saved = agent_session.create_session(
+                "opencode", None, os.getcwd(), {"no_mcp": True, "no_sandbox": True}
+            )
+            saved["agents_used"] = ["opencode"]
+            agent_session.save_session(saved)
+            db_path = (
+                agent_session.get_session_dir(saved["id"]) / "native" / "opencode" / "opencode.db"
+            )
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+            with sqlite3.connect(db_path) as conn:
+                conn.execute(
+                    "CREATE TABLE session_v2 "
+                    "(id TEXT PRIMARY KEY, parent_id TEXT, time_archived INTEGER)"
+                )
+        config_dir.mkdir(parents=True, exist_ok=True)
+        with (
+            patch.object(sys.stdin, "isatty", return_value=True),
+            patch.object(agent_session, "get_sessions_dir", lambda: sessions_dir),
+            patch.object(agent_opencode, "_get_config_dir", lambda: config_dir),
+            patch.object(agent_opencode, "_prepare_tui_config", return_value=None),
+            patch.object(agent_opencode, "run_launch_spec", side_effect=fake_run_launch_spec),
+            patch.object(agent, "_agent_context", side_effect=fake_agent_context),
+        ):
+            context.run_command(
+                ["arkai", "agent", "start", "--agent", "opencode", "--no-mcp", "--no-sandbox"]
+            )
+    finally:
+        for filesystem_patch in filesystem_patches:
+            filesystem_patch.start()
+        shutil.rmtree(root, ignore_errors=True)
+    context.opencode_empty_db_command = captured_commands[0] if captured_commands else []
+
+
+@then("OpenCode started without a continue flag")  # ty: ignore[call-non-callable]
+def step_opencode_started_without_continue_flag(context):
+    """Verify --continue was withheld when opencode.db held zero sessions."""
+    assert context.exit_code == 0, context.stderr
+    assert context.opencode_empty_db_command, "OpenCode launch spec was not executed"
+    assert "--continue" not in context.opencode_empty_db_command, (
+        f"Unexpected --continue in command: {context.opencode_empty_db_command}"
+    )
 
 
 @when('I run "arkai agent start" with stdin piped')  # ty: ignore[call-non-callable]

@@ -74,6 +74,52 @@ def test_opencode_default_binary_is_arkai_local(tmp_path: Path, monkeypatch) -> 
     resolve.assert_called_once_with(str(core_dir / "opencode"))
 
 
+def test_opencode_falls_back_to_system_binary_when_unmanaged(tmp_path: Path, monkeypatch) -> None:
+    """OpenCode falls back to PATH when no Arkai-managed install exists."""
+    from arkai import agent_opencode
+
+    core_dir = tmp_path / "opencode" / ".opencode" / "bin"
+    monkeypatch.setattr(agent_opencode, "get_core_dir", lambda: core_dir)
+    system_binary = "/usr/local/bin/opencode"
+
+    with patch.object(agent_opencode.utils.shutil, "which", return_value=system_binary) as which:
+        resolved = agent_opencode.get_agent_path({"agent": {"name": "opencode"}})
+
+    assert resolved == system_binary
+    which.assert_called_once_with("opencode")
+
+
+def test_opencode_configured_path_does_not_fall_back_to_system(tmp_path: Path, monkeypatch) -> None:
+    """An explicit missing agent.path fails instead of silently falling back to PATH."""
+    from arkai import agent_opencode
+
+    missing_path = str(tmp_path / "missing-opencode")
+    monkeypatch.setattr(agent_opencode, "get_core_dir", lambda: tmp_path / "managed")
+
+    with (
+        patch.object(
+            agent_opencode.utils.shutil, "which", return_value="/usr/local/bin/opencode"
+        ) as which,
+        pytest.raises(RuntimeError, match="Binary not found or not executable"),
+    ):
+        agent_opencode.get_agent_path({"agent": {"name": "opencode", "path": missing_path}})
+
+    which.assert_not_called()
+
+
+def test_opencode_missing_managed_and_system_binary_raises(tmp_path: Path, monkeypatch) -> None:
+    """When neither a managed install nor system opencode exists, resolution fails."""
+    from arkai import agent_opencode
+
+    monkeypatch.setattr(agent_opencode, "get_core_dir", lambda: tmp_path / "managed")
+
+    with (
+        patch.object(agent_opencode.utils.shutil, "which", return_value=None),
+        pytest.raises(RuntimeError, match="Binary not found in PATH: opencode"),
+    ):
+        agent_opencode.get_agent_path({"agent": {"name": "opencode"}})
+
+
 def test_agent_cli_registers_install_subcommand() -> None:
     """The agent command exposes an install subcommand."""
     import argparse

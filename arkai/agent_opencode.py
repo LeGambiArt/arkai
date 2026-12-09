@@ -4,6 +4,7 @@ import json
 import os
 import platform
 import shutil
+import sqlite3
 import tempfile
 from pathlib import Path
 
@@ -64,21 +65,56 @@ def _get_config_dir() -> Path:
 
 
 def get_agent_path(cfg: dict) -> str:
-    """Resolve OpenCode's configured executable or Arkai-managed default."""
+    """Resolve OpenCode's configured, Arkai-managed, or system executable."""
     configured_path = config.get_config_value(cfg, "agent.path")
-    agent_path = configured_path or str(get_core_dir() / "opencode")
-    return utils.resolve_binary(agent_path)
+    if configured_path:
+        return utils.resolve_binary(configured_path)
+    managed_path = get_core_dir() / "opencode"
+    try:
+        return utils.resolve_binary(str(managed_path))
+    except RuntimeError:
+        return utils.resolve_binary("opencode")
+
+
+def _sqlite_has_stored_sessions(db_path: Path) -> bool:
+    """Return whether an OpenCode SQLite database contains a resumable session."""
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
+        tables = {
+            row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        }
+        for table in ("session_v2", "session"):
+            if table not in tables:
+                continue
+            columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+            predicates: list[str] = []
+            if "parent_id" in columns:
+                predicates.append("parent_id IS NULL")
+            if "time_archived" in columns:
+                predicates.append("time_archived IS NULL")
+            where = f" WHERE {' AND '.join(predicates)}" if predicates else ""
+            if conn.execute(f"SELECT 1 FROM {table}{where} LIMIT 1").fetchone() is not None:
+                return True
+        return False
+    except (OSError, sqlite3.Error):
+        return False
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 def _has_stored_sessions(session_data_home: Path) -> bool:
-    """Return whether OpenCode's isolated data home already holds native state."""
+    """Return whether OpenCode's isolated data home already holds a resumable session."""
     opencode_data = session_data_home / "opencode"
+    db_path = opencode_data / "opencode.db"
+    if db_path.is_file():
+        return _sqlite_has_stored_sessions(db_path)
+    legacy_sessions_dir = opencode_data / "storage" / "session"
     try:
         return any(
-            path.is_file()
-            and not path.name.startswith(".")
-            and path.relative_to(opencode_data).parts[0] != "log"
-            for path in opencode_data.rglob("*")
+            path.is_file() and not path.name.startswith(".")
+            for path in legacy_sessions_dir.rglob("*.json")
         )
     except OSError:
         return False
