@@ -168,6 +168,7 @@ def _run_tools_command(context, arguments: str, answer: str = "yes") -> None:
             ),
         ),
         patch.object(tools.platform, "machine", return_value="arm64"),
+        patch.object(tools.platform, "system", return_value="Darwin"),
         patch.object(agent_opencode, "get_install_dir", return_value=root),
         patch.object(agent_pi, "get_install_dir", return_value=root),
         patch.object(agent_omp, "get_install_dir", return_value=root),
