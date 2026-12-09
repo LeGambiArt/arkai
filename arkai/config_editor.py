@@ -59,6 +59,7 @@ FIELD_GROUPS: dict[str, list[Field]] = {
         Field("agent.cloud.custom.protocol", "Custom protocol", "protocol"),
         Field("agent.cloud.custom.base_url", "Custom base url", "url"),
         Field("agent.cloud.custom.api_key", "Custom api key", "api_key"),
+        Field("agent.cloud.custom.discover_models", "Discover models", "bool"),
     ],
     "Inference": [
         Field("inference.enabled", "Enabled", "bool"),
@@ -153,6 +154,7 @@ CLOUD_PROVIDER_MEMBERS: tuple[Field, ...] = (
     Field("protocol", "Protocol", "protocol"),
     Field("base_url", "Base url", "url"),
     Field("default_model", "Default model", "str"),
+    Field("discover_models", "Discover models", "bool"),
 )
 
 COLLECTIONS: list[CollectionSpec] = [

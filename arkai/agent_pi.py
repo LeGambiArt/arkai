@@ -646,7 +646,7 @@ def build_launch_spec(
     custom_api_environment: dict[str, str] = {}
     custom_agent_volumes: list[str] = []
     if cloud_provider == "custom":
-        custom_cloud_config = cloud_config or cloud_config_utils.custom_cloud_config_from_arkai(cfg)
+        custom_cloud_config = cloud_config or cloud_config_utils.prepare_custom_cloud_config(cfg)
         assert custom_cloud_config is not None
         selected_custom_model_reference = cloud_config_utils.select_custom_cloud_model(
             custom_cloud_config, cloud_model

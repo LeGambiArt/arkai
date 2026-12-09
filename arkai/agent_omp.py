@@ -360,7 +360,7 @@ def build_launch_spec(
     selected_custom_model_reference = None
     custom_api_environment: dict[str, str] = {}
     if cloud_provider == "custom":
-        source_config = cloud_config or cloud_config_utils.custom_cloud_config_from_arkai(cfg)
+        source_config = cloud_config or cloud_config_utils.prepare_custom_cloud_config(cfg)
         assert source_config is not None
         # OMP merges models.yml providers with its bundled catalog by provider
         # ID. A custom provider that reuses a bundled ID (e.g. "anthropic")

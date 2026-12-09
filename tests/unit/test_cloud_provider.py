@@ -466,3 +466,218 @@ def test_rejects_invalid_model_size_metadata(metadata: dict) -> None:
                 "providers": {"gateway": {"models": [{"id": "org/model", **metadata}]}},
             }
         )
+
+
+def test_discover_models_merges_listing_with_configured_metadata(monkeypatch) -> None:
+    """Discovery appends unknown gateway models while configured metadata wins."""
+    monkeypatch.setenv("TEAM_MODEL_KEY", "environment-secret")
+    listing_calls: list[dict] = []
+
+    def fake_listing(provider, api_key):
+        listing_calls.append(provider)
+        return [
+            {"id": "org/model-id", "name": "org/model-id"},
+            {"id": "org/new-model", "name": "org/new-model"},
+            {"id": "org/other-model", "name": "org/other-model"},
+        ]
+
+    monkeypatch.setattr(cloud_provider, "discover_provider_models", fake_listing)
+    custom = {
+        "base_url": "https://gateway.example/v1",
+        "default_provider": "gateway",
+        "discover_models": True,
+        "api_key": {"source": "environment", "name": "TEAM_MODEL_KEY"},
+        "providers": {
+            "gateway": {
+                "default_model": "org/other-model",
+                "models": [
+                    {
+                        "id": "org/model-id",
+                        "context_window": 1000000,
+                        "reasoning": True,
+                    }
+                ],
+            },
+            "offline": {"default_model": "org/offline-model", "discover_models": False},
+        },
+    }
+
+    config = cloud_provider.prepare_custom_cloud_config({"agent": {"cloud": {"custom": custom}}})
+
+    assert [p["provider_id"] for p in listing_calls] == ["gateway"]
+    models = config["providers"]["gateway"]["models"]
+    assert [model["id"] for model in models] == [
+        "org/model-id",
+        "org/other-model",
+        "org/new-model",
+    ]
+    configured = models[0]
+    assert configured["context_window"] == 1000000
+    assert configured["reasoning"] is True
+    # A discovered ID that matches a configured entry is never duplicated.
+    assert [model["id"] for model in models].count("org/model-id") == 1
+    assert models[2] == {"id": "org/new-model", "name": "org/new-model"}
+
+
+def test_discover_models_failure_warns_and_keeps_configured_models(monkeypatch, capsys) -> None:
+    """An unreachable listing warns and falls back to the configured models."""
+    monkeypatch.setenv("TEAM_MODEL_KEY", "environment-secret")
+    monkeypatch.setattr(cloud_provider, "discover_provider_models", lambda provider, api_key: None)
+    custom = {
+        "base_url": "https://gateway.example/v1",
+        "default_provider": "gateway",
+        "discover_models": True,
+        "api_key": {"source": "environment", "name": "TEAM_MODEL_KEY"},
+        "providers": {"gateway": {"models": [{"id": "org/model-id"}]}},
+    }
+
+    config = cloud_provider.prepare_custom_cloud_config({"agent": {"cloud": {"custom": custom}}})
+
+    assert [model["id"] for model in config["providers"]["gateway"]["models"]] == ["org/model-id"]
+    assert "could not fetch the model list" in capsys.readouterr().err
+
+
+def test_discover_models_disabled_by_default(monkeypatch) -> None:
+    """Without the key, normalization stays pure and no listing is fetched."""
+
+    def fail_listing(provider, api_key):
+        raise AssertionError("discovery must not run when discover_models is unset")
+
+    monkeypatch.setattr(cloud_provider, "discover_provider_models", fail_listing)
+    config = cloud_provider.prepare_custom_cloud_config(
+        {"agent": {"cloud": {"custom": _base_config()}}}
+    )
+    assert config["providers"]["gateway"]["discover_models"] is False
+
+
+def test_discover_models_provider_overrides_root() -> None:
+    """A provider-level key overrides the root default in both directions."""
+    overrides = cloud_provider.normalize_custom_cloud_config(
+        {
+            "base_url": "https://gateway.example/v1",
+            "discover_models": True,
+            "default_provider": "gateway",
+            "providers": {
+                "gateway": {"discover_models": False, "default_model": "org/model"},
+                "other": {"default_model": "org/other-model"},
+            },
+        }
+    )
+    assert overrides["providers"]["gateway"]["discover_models"] is False
+    assert overrides["providers"]["other"]["discover_models"] is True
+
+    opts_in = cloud_provider.normalize_custom_cloud_config(
+        {
+            "base_url": "https://gateway.example/v1",
+            "discover_models": False,
+            "default_provider": "gateway",
+            "providers": {"gateway": {"discover_models": True, "default_model": "org/model"}},
+        }
+    )
+    assert opts_in["providers"]["gateway"]["discover_models"] is True
+
+
+@pytest.mark.parametrize("value", ["yes", 1])
+def test_rejects_non_boolean_discover_models(value) -> None:
+    """Only booleans are accepted at the root and provider levels."""
+    with pytest.raises(ValueError, match="discover_models must be a boolean"):
+        cloud_provider.normalize_custom_cloud_config(_base_config() | {"discover_models": value})
+    with pytest.raises(ValueError, match=r"providers\.gateway\.discover_models"):
+        cloud_provider.normalize_custom_cloud_config(
+            _base_config()
+            | {"providers": {"gateway": {"default_model": "org/model", "discover_models": value}}}
+        )
+
+
+def test_discover_models_anthropic_merges_catalog(monkeypatch) -> None:
+    """Anthropic gateways merge the Claude catalog on top of one fetch."""
+    monkeypatch.setenv("TEAM_MODEL_KEY", "environment-secret")
+    listing_calls: list[dict] = []
+
+    def fake_listing(provider, api_key):
+        listing_calls.append(provider)
+        return [{"id": "gateway-claude", "name": "gateway-claude"}]
+
+    monkeypatch.setattr(cloud_provider, "discover_provider_models", fake_listing)
+    monkeypatch.setattr(
+        cloud_provider,
+        "anthropic_catalog_models",
+        lambda: [{"id": "claude-sonnet", "name": "Claude Sonnet"}],
+    )
+    custom = {
+        "base_url": "https://gateway.example/v1",
+        "default_provider": "gateway",
+        "protocol": "anthropic-messages",
+        "discover_models": True,
+        "api_key": {"source": "environment", "name": "TEAM_MODEL_KEY"},
+        "providers": {"gateway": {"default_model": "gateway-claude"}},
+    }
+
+    config = cloud_provider.prepare_custom_cloud_config({"agent": {"cloud": {"custom": custom}}})
+
+    # The pre-fetched listing is reused; the gateway is fetched exactly once.
+    assert len(listing_calls) == 1
+    assert [model["id"] for model in config["providers"]["gateway"]["models"]] == [
+        "gateway-claude",
+        "claude-sonnet",
+    ]
+
+
+def test_discovery_resolves_keychain_once_for_discovery_and_environment(monkeypatch) -> None:
+    """Discovery and the launch environment share one keychain read."""
+    backend_type = type("TestKeychain", (), {"__module__": "keyring.backends.macos"})
+    bundle_reference = (
+        cloud_provider._KEYCHAIN_BUNDLE_SERVICE,
+        cloud_provider._KEYCHAIN_BUNDLE_ACCOUNT,
+    )
+    bundle = json.dumps(
+        {
+            "version": 1,
+            "credentials": [
+                {"service": "arkai/cloud", "account": "gateway", "key": "gateway-secret"}
+            ],
+        }
+    )
+    keychain_reads = []
+
+    def get_password(service, account):
+        keychain_reads.append((service, account))
+        return bundle if (service, account) == bundle_reference else None
+
+    monkeypatch.setitem(
+        sys.modules,
+        "keyring",
+        SimpleNamespace(get_keyring=lambda: backend_type(), get_password=get_password),
+    )
+    monkeypatch.setattr(
+        cloud_provider,
+        "discover_provider_models",
+        lambda provider, api_key: [{"id": "org/new-model", "name": "org/new-model"}],
+    )
+    custom = {
+        "base_url": "https://gateway.example/v1",
+        "default_provider": "gateway",
+        "discover_models": True,
+        "providers": {
+            "gateway": {
+                "default_model": "org/model-id",
+                "api_key": {
+                    "source": "keychain",
+                    "service": "arkai/cloud",
+                    "account": "gateway",
+                },
+            }
+        },
+    }
+
+    config = cloud_provider.prepare_custom_cloud_config({"agent": {"cloud": {"custom": custom}}})
+    environment = cloud_provider.custom_cloud_environment(config)
+
+    assert [model["id"] for model in config["providers"]["gateway"]["models"]] == [
+        "org/model-id",
+        "org/new-model",
+    ]
+    runtime_name = config["providers"]["gateway"]["api_key_environment_name"]
+    assert environment == {runtime_name: "gateway-secret"}
+    # One bundle read serves both the discovery request and the launch env.
+    assert keychain_reads == [bundle_reference]

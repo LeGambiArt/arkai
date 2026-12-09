@@ -86,6 +86,16 @@ unit string with a `k` (`*1024`) or `m` (`*1024*1024`) suffix, so
 `context_window: 64k` and `max_output_tokens: 8K` mean 65536 and 8192
 tokens.
 
+Set `discover_models: true` (at the custom root or per provider) to fetch
+the gateway's OpenAI-style model listing from `{base_url}/models` at each
+launch and add unknown IDs to the provider's list, so agent model pickers
+see the full catalog without hardcoded entries. Configured entries keep
+precedence: a listed ID that matches a configured entry keeps its metadata
+(context window, reasoning flags, and so on). An unreachable listing warns
+and falls back to the configured models. Providers using the
+`anthropic-messages` protocol also merge the Claude catalog on top of the
+listing. Discovered lists are never cached between launches.
+
 A model can override the provider protocol with its own `protocol` key,
 which is useful when a gateway serves, for example, one model over the
 Responses API and the rest over Chat Completions. Omitted protocols

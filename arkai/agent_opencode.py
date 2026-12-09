@@ -161,9 +161,7 @@ def build_launch_spec(
     custom_api_keys: dict[str, str] = {}
     custom_hosts: list[str] = []
     if cloud_provider == "custom":
-        custom_provider_config = cloud_config or cloud_config_utils.custom_cloud_config_from_arkai(
-            cfg
-        )
+        custom_provider_config = cloud_config or cloud_config_utils.prepare_custom_cloud_config(cfg)
         assert custom_provider_config is not None
         custom_api_keys = (
             dict(cloud_api_environment)

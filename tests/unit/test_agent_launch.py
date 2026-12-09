@@ -198,6 +198,39 @@ def test_opencode_custom_provider_uses_configured_endpoint_and_models(
     config_path.unlink()
 
 
+def test_opencode_expands_discovered_custom_provider_models(tmp_path: Path, monkeypatch) -> None:
+    """OpenCode registers gateway-discovered models alongside the default model."""
+    monkeypatch.setattr(agent_opencode, "_get_config_dir", lambda: tmp_path)
+    monkeypatch.setenv("TEAM_MODEL_KEY", "provider-secret")
+    monkeypatch.setenv("OPENAI_GATEWAY_KEY", "openai-secret")
+    monkeypatch.setattr(
+        cloud_provider,
+        "discover_provider_models",
+        lambda provider, api_key: [{"id": "org/discovered-model", "name": "org/discovered-model"}],
+    )
+    cfg = _custom_cloud_cfg()
+    custom = cfg["agent"]["cloud"]["custom"]
+    custom["discover_models"] = True
+    custom["providers"]["arkai-custom"].pop("models")
+
+    spec = agent_opencode.build_launch_spec(
+        "/agent", cfg, None, False, None, cloud_services=["custom"]
+    )
+
+    config_path = Path(spec.environment["OPENCODE_CONFIG"])
+    config_data = json.loads(config_path.read_text())
+    models = config_data["providers"]["arkai-custom"]["models"]
+    # The default model is registered even without a configured list...
+    assert models["org/model-one"] == {"name": "org/model-one", "limit": {"context": 262144}}
+    # ...and the discovered entry joins it with the cloud-default window.
+    assert models["org/discovered-model"] == {
+        "name": "org/discovered-model",
+        "limit": {"context": 262144},
+    }
+    assert config_data["model"] == "arkai-custom/org/model-one"
+    config_path.unlink()
+
+
 def test_opencode_custom_keychain_uses_runtime_environment_binding(
     tmp_path: Path, monkeypatch
 ) -> None:

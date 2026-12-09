@@ -204,7 +204,7 @@ def build_launch_spec(
     custom_selected_provider_id = ""
     custom_selected_model = ""
     if cloud_provider == "custom":
-        custom_config = cloud_config or cloud_config_utils.custom_cloud_config_from_arkai(cfg)
+        custom_config = cloud_config or cloud_config_utils.prepare_custom_cloud_config(cfg)
         custom_api_keys = (
             dict(cloud_api_environment)
             if cloud_api_environment is not None

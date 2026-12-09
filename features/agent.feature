@@ -107,6 +107,18 @@ Feature: Agent Execution
     When I run "arkai agent start" with "--cloud custom" in a TTY
     Then the agent model catalog expands size units to token counts
 
+  Scenario: A custom cloud provider can fetch its model list from the gateway
+    Given a custom cloud provider with model discovery enabled
+    When I run "arkai agent start" with "--cloud custom" in a TTY
+    Then the agent configuration registers the discovered models
+
+  Scenario: A custom cloud provider launches with configured models when the listing is unreachable
+    Given a custom cloud provider with model discovery enabled
+    When the gateway model listing cannot be fetched
+    And I run "arkai agent start" with "--cloud custom" in a TTY
+    Then the agent configuration registers the default model only
+    And the launch warns that the model list could not be fetched
+
   Scenario: Crush uses a custom cloud provider
     Given the Crush agent with a custom cloud provider
     When I run "arkai agent start" with "--agent crush --cloud custom" in a TTY

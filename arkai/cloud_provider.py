@@ -286,6 +286,9 @@ def normalize_custom_cloud_config(value: object) -> dict:
             "or 'anthropic-messages'"
         )
     default_api_key = _normalize_api_key(value.get("api_key"), "agent.cloud.custom.api_key")
+    discover_models = value.get("discover_models")
+    if discover_models is not None and not isinstance(discover_models, bool):
+        raise ValueError("agent.cloud.custom.discover_models must be a boolean")
 
     provider_values = value.get("providers")
     if not isinstance(provider_values, dict) or not provider_values:
@@ -320,6 +323,12 @@ def normalize_custom_cloud_config(value: object) -> dict:
         api_key = _normalize_api_key(
             provider_value.get("api_key", default_api_key), f"{provider_path}.api_key"
         )
+        provider_discover = provider_value.get("discover_models")
+        if provider_discover is not None and not isinstance(provider_discover, bool):
+            raise ValueError(f"{provider_path}.discover_models must be a boolean")
+        provider_discover_models = (
+            provider_discover if provider_discover is not None else discover_models or False
+        )
         name = provider_value.get("name", provider_id)
         if not isinstance(name, str) or not name.strip():
             raise ValueError(f"{provider_path}.name must be a non-empty string")
@@ -343,6 +352,7 @@ def normalize_custom_cloud_config(value: object) -> dict:
                 provider_value.get("models"), f"{provider_path}.models", default_model
             ),
             "host": host,
+            "discover_models": bool(provider_discover_models),
         }
 
     credential_bindings: dict[str, dict] = {}
@@ -383,6 +393,57 @@ def custom_cloud_config_from_arkai(cfg: dict) -> dict:
         return normalize_custom_cloud_config(settings)
     except ValueError as error:
         raise RuntimeError(str(error)) from error
+
+
+def prepare_custom_cloud_config(cfg: dict) -> dict:
+    """Normalize custom cloud settings and populate model lists by discovery."""
+    config = custom_cloud_config_from_arkai(cfg)
+    discoverable = [p for p in config["providers"].values() if p.get("discover_models")]
+    if not discoverable:
+        return config
+    # Resolve credentials once for the whole launch and hand them to the
+    # caller's custom_cloud_environment() call via a transient memo, so the
+    # keychain is read — and prompts — only one time. The first
+    # custom_cloud_environment() call consumes the memo, keeping resolved
+    # secrets out of the long-lived config object.
+    environment = _custom_cloud_environment(config)
+    config["environment"] = environment
+    for provider in discoverable:
+        api_key = custom_cloud_resolved_api_key(provider, environment)
+        discovered = discover_provider_models(provider, api_key)
+        if discovered is None:
+            utils.warn(
+                "could not fetch the model list for custom provider "
+                f"{provider['provider_id']} from {provider['base_url']}"
+            )
+            continue
+        if provider["protocol"] == "anthropic-messages":
+            discovered = discover_anthropic_provider_models(provider, api_key, discovered)
+        known_ids = {model["id"] for model in provider["models"]}
+        provider["models"] += [dict(model) for model in discovered if model["id"] not in known_ids]
+    return config
+
+
+def _custom_cloud_environment(config: dict) -> dict[str, str]:
+    """Resolve every provider's key with one shared keychain read."""
+    environment: dict[str, str] = {}
+    uses_keychain = any(
+        isinstance(provider.get("api_key"), dict)
+        and provider["api_key"].get("source") == "keychain"
+        for provider in config["providers"].values()
+    )
+    credential_cache = _KeychainCredentialCache(_load_system_keyring()) if uses_keychain else None
+    try:
+        for provider in config["providers"].values():
+            variable = provider.get("api_key_environment_name")
+            key = custom_cloud_api_key(provider, credential_cache)
+            if not variable or not key:
+                continue
+            environment[variable] = key
+        return environment
+    finally:
+        if credential_cache is not None:
+            credential_cache.clear()
 
 
 def custom_cloud_model_provider(config: dict, model_reference: str) -> tuple[dict, str]:
@@ -500,7 +561,9 @@ def discover_provider_models(provider: dict, api_key: str | None) -> list[dict] 
     return models or None
 
 
-def discover_anthropic_provider_models(provider: dict, api_key: str | None) -> list[dict]:
+def discover_anthropic_provider_models(
+    provider: dict, api_key: str | None, discovered: list[dict] | None = None
+) -> list[dict]:
     """Combine a Messages gateway's listing with the Anthropic model catalog.
 
     Gateways commonly route Anthropic's stable model IDs over the Messages
@@ -508,7 +571,9 @@ def discover_anthropic_provider_models(provider: dict, api_key: str | None) -> l
     routable set. The listing stays authoritative for IDs it names; catalog
     entries are appended for the rest.
     """
-    discovered = discover_provider_models(provider, api_key) or []
+    discovered = (
+        discover_provider_models(provider, api_key) if discovered is None else list(discovered)
+    ) or []
     known_ids = {model["id"] for model in discovered}
     models = list(discovered)
     for model in anthropic_catalog_models():
@@ -574,24 +639,10 @@ def anthropic_catalog_models() -> list[dict]:
 
 def custom_cloud_environment(config: dict) -> dict[str, str]:
     """Return resolved credentials under the runtime names used by agent clients."""
-    environment: dict[str, str] = {}
-    uses_keychain = any(
-        isinstance(provider.get("api_key"), dict)
-        and provider["api_key"].get("source") == "keychain"
-        for provider in config["providers"].values()
-    )
-    credential_cache = _KeychainCredentialCache(_load_system_keyring()) if uses_keychain else None
-    try:
-        for provider in config["providers"].values():
-            variable = provider.get("api_key_environment_name")
-            key = custom_cloud_api_key(provider, credential_cache)
-            if not variable or not key:
-                continue
-            environment[variable] = key
-        return environment
-    finally:
-        if credential_cache is not None:
-            credential_cache.clear()
+    environment = config.pop("environment", None)
+    if environment is None:
+        environment = _custom_cloud_environment(config)
+    return environment
 
 
 def custom_cloud_resolved_api_key(provider: dict, environment: dict[str, str]) -> str | None:

@@ -27,6 +27,11 @@ orchestration flow.
 - Provider configuration can inherit endpoint, protocol, and key-source
   defaults, with per-provider overrides. A default provider is required
   when more than one provider is configured.
+- Providers may set `discover_models` (a root default with per-provider
+  overrides). `prepare_custom_cloud_config` in `arkai/cloud_provider.py`
+  fetches `{base_url}/models` once per launch for each enabled provider,
+  appends unknown IDs after configured metadata, and warns and continues
+  with configured models when the listing is unreachable.
 - A model entry may declare its own `protocol`, resolved from the model
   declaration or inherited from its provider, which in turn defaults to
   `openai-completions`. The `pi` and `omp` adapters honor it as per-model

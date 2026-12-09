@@ -727,6 +727,75 @@ def step_agent_catalog_expands_size_units(context):
     assert model["limit"]["output"] == 8192
 
 
+@given("a custom cloud provider with model discovery enabled")  # ty: ignore[call-non-callable]
+def step_custom_cloud_provider_with_model_discovery(context):
+    """Configure a custom cloud provider that fetches its gateway model list."""
+    from arkai import cloud_provider
+
+    config_data = {
+        "agent": {
+            "name": "opencode",
+            "cloud": {
+                "custom": {
+                    "base_url": "https://gateway.example/v1",
+                    "default_provider": "gateway",
+                    "discover_models": True,
+                    "providers": {
+                        "gateway": {
+                            "default_model": "org/model-id",
+                            "models": [{"id": "org/model-id", "name": "Example model"}],
+                        }
+                    },
+                }
+            },
+        },
+        "inference": {"model": "test.gguf"},
+    }
+    utils.save_yaml(".arkai.yaml", config_data)
+    discovery_patch = patch.object(
+        cloud_provider,
+        "discover_provider_models",
+        return_value=[{"id": "org/discovered-model", "name": "org/discovered-model"}],
+    )
+    discovery_patch.start()
+    context.add_cleanup(discovery_patch.stop)
+
+
+@when("the gateway model listing cannot be fetched")  # ty: ignore[call-non-callable]
+def step_gateway_model_listing_cannot_be_fetched(context):
+    """Make the discovery endpoint unreachable for the next launch."""
+    from arkai import cloud_provider
+
+    failure_patch = patch.object(cloud_provider, "discover_provider_models", return_value=None)
+    failure_patch.start()
+    context.add_cleanup(failure_patch.stop)
+
+
+@then("the agent configuration registers the discovered models")  # ty: ignore[call-non-callable]
+def step_agent_config_registers_discovered_models(context):
+    """OpenCode's config lists the gateway-discovered model beside the default."""
+    assert context.exit_code == 0, context.stderr
+    config = json.loads(context.agent_config_text)
+    models = config["providers"]["gateway"]["models"]
+    assert set(models) == {"org/model-id", "org/discovered-model"}
+    for model in models.values():
+        assert model["limit"]["context"] == 262144
+
+
+@then("the agent configuration registers the default model only")  # ty: ignore[call-non-callable]
+def step_agent_config_registers_default_model_only(context):
+    """A failed fetch falls back to the configured default model alone."""
+    assert context.exit_code == 0, context.stderr
+    config = json.loads(context.agent_config_text)
+    assert set(config["providers"]["gateway"]["models"]) == {"org/model-id"}
+
+
+@then("the launch warns that the model list could not be fetched")  # ty: ignore[call-non-callable]
+def step_launch_warns_model_list_unfetchable(context):
+    """The launch reports the unreachable listing on stderr."""
+    assert "could not fetch the model list" in context.stderr, context.stderr
+
+
 @when(  # ty: ignore[call-non-callable]
     'I run "arkai agent start -m ibm-granite/granite-4.1-8b-GGUF'
     ' -a opencode --no-sandbox --no-mcp" in a TTY'

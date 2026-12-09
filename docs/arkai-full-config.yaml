@@ -21,13 +21,13 @@ agent:
   #     default_provider: null # Default: infer when exactly one provider exists.
   #     protocol: openai-completions # Default; also supports openai-responses and anthropic-messages.
   #     base_url: null # Default: unset; each provider must resolve to an HTTPS URL without credentials.
-  #     api_key: null # Default: no key. When set, use one of the forms below.
+  #     discover_models: false # Default; true to fetch model IDs from the provider's {base_url}/models listing at launch.
   #     providers: {} # Default: none; replace {} with one or more providers to enable custom cloud.
   #       # Provider IDs may contain letters, digits, underscores, and hyphens.
   #       <provider-id>:
   #         name: null # Omit for default provider ID; explicit null is invalid.
   #         base_url: null # Omit to inherit root; set a URL if root is unset.
-  #         protocol: null # Omit to infer/inherit; explicit null is invalid.
+  #         discover_models: null # Omit to inherit the root value; true/false overrides it.
   #         api_key: null # Omit to inherit root; explicit null means no key.
   #         default_model: null # Default: unset; required to launch without --model.
   #         models: [] # Default: none; replace [] with entries to add model metadata.
