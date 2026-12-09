@@ -885,6 +885,17 @@ class TestMergeVolumes:
         result = agent_module._merge_volumes(["/data:ro"], None)
         assert result == ["/data:ro"]
 
+    def test_symlink_volumes_resolve_to_their_targets(self, tmp_path, monkeypatch) -> None:
+        """Mounted symlink paths resolve to the file they point to."""
+        home = tmp_path / "home"
+        home.mkdir()
+        git_config = tmp_path / "gitconfig"
+        git_config.write_text("[user]\n\tname = Example\n")
+        (home / ".gitconfig").symlink_to(git_config)
+        monkeypatch.setattr(agent_module.utils.Path, "home", lambda: home)
+
+        assert agent_module._merge_volumes(["~/.gitconfig:ro"]) == [f"{git_config}:ro"]
+
     def test_cli_appends_to_profile(self) -> None:
         """CLI volumes are appended to profile volumes."""
         result = agent_module._merge_volumes(["/data:ro"], ["/logs"])

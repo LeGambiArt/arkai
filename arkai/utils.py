@@ -297,9 +297,12 @@ def expand_home_path(value: str) -> str:
 
 
 def expand_home_volume(volume: str) -> str:
-    """Expand the path portion of a volume mount while preserving its flag."""
+    """Expand and resolve the path of a volume mount while preserving its flag."""
     path, separator, flag = volume.partition(":")
-    return f"{expand_home_path(path)}{separator}{flag}"
+    path = expand_home_path(path)
+    if path.startswith("/"):
+        path = str(Path(path).resolve())
+    return f"{path}{separator}{flag}"
 
 
 def validate_volumes(volumes: list) -> str | None:

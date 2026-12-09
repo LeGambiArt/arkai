@@ -25,12 +25,13 @@ configuration and rules; Arkai provides the per-run configuration instead.
 
 Install `arapuca` separately and configure `sandbox.path` if it is not on
 `PATH`. Agent launches accept `--sandbox PROFILE`, `--volume PATH`,
-`--env KEY=VALUE`, and `--cwd PATH` overrides. `--no-sandbox` (or
+`--env KEY=VALUE`, and `--cwd PATH` overrides. Volume paths beginning with
+`~/` are expanded to the current user's home directory, and symlinks in
+volume paths are resolved before Arkai passes them to Arapuca; environment
+values beginning with `~/` are expanded as well. This applies to profile
+settings and the per-run overrides. `--no-sandbox` (or
 `sandbox.enabled: false` in configuration) bypasses the boundary; use it
 only when you accept the risk.
-Arkai supplies OMP with a private one-shot config overlay that disables
-`spelling.typoDetection` and `spelling.autocomplete`, avoiding Apple's
-system text-checking service without granting additional XPC access.
 
 Sandbox profiles live under `sandbox.profiles` in the user or project
 YAML configuration. They can define memory, CPU and process limits,
