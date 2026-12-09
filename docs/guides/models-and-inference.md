@@ -26,9 +26,10 @@ arkai model convert hf:owner/model -q Q6_K
 
 Other model operations include `arkai model remove`, `arkai model prune
 --backend splash --dry-run`, and `arkai model resolve --backend splash`.
-Use `arkai model --help` for the complete syntax. Splash model pruning is
-limited to unreferenced data in Arkai's default managed caches; review
-the dry run before removing anything.
+Strata selections download through `arkai model download --backend strata
+strata:<family>:<size>`. Use `arkai model --help` for the complete syntax.
+Splash model pruning is limited to unreferenced data in Arkai's default
+managed caches; review the dry run before removing anything.
 
 ## Start and manage inference
 
@@ -57,12 +58,18 @@ sessions.
   native model metadata and manages downloads through the supported
   installer interface; models are not converted to GGUF.
 - **Strata:** install with `arkai tools install strata` or follow
-  Strata's official instructions. Strata uses its own catalog IDs, such as
-  `q2_0`, and may request model or engine provisioning. Arkai refuses
-  provisioning unless `--allow-provisioning` is passed. Its own setup and
-  download phase may take longer than Arkai's API readiness timeout. Arkai
-  reuses only a matching Strata profile and does not stop profiles it did
-  not start.
+  Strata's official instructions. Strata selects models by family and
+  size, and Arkai uses `strata:<family>:<size>` as the model reference,
+  or `<family>:<size>` when the backend is Strata; a bare catalog ID
+  such as `q2_0` remains supported. Downloading a selection provisions
+  directly through Strata's launch plan: `arkai model download --backend
+  strata strata:qwen:iq2_xs` prints the plan summary, runs the
+  provisioning launch with Strata's own consent flag, and stops the
+  transient profile. Strata owns its model store, so `model remove` is
+  refused for Strata selections. A first setup may exceed
+  the API readiness timeout; increase `inference.startup_timeout`.
+  Arkai reuses only a matching Strata profile and does not stop
+  profiles it did not start.
 
 When no `inference.path` is configured, an Arkai-managed Splash or Strata
 install is preferred over a `PATH`-discovered executable.

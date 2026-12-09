@@ -85,3 +85,35 @@ Feature: Model Management
     When I resolve model "hf:org/model"
     Then the exit code is 1
     And the error contains "Install Git LFS"
+
+  Scenario: Download a Strata family selection
+    Given the Strata model store is available
+    When I download the Strata selection "strata:qwen:iq2_xs"
+    Then the exit code is 0
+    And the Strata plan was requested for family "qwen" and size "iq2_xs"
+
+  Scenario: Download a Strata selection that needs provisioning
+    Given the Strata model store needs downloads
+    When I download the Strata selection "strata:qwen:iq2_xs"
+    Then the exit code is 0
+    And the Strata plan was requested for family "qwen" and size "iq2_xs"
+    And the Strata provisioning launch ran with consent
+
+  Scenario: List Strata models in the combined inventory
+    Given the Strata model store is available
+    When I list the Strata model inventory
+    Then the exit code is 0
+    And the output contains "Strata models:"
+    And the output contains "strata:qwen:iq2_xs"
+
+  Scenario: Resolve a Strata selection
+    Given the Strata model store is available
+    When I resolve the Strata selection "qwen:iq2_xs"
+    Then the exit code is 0
+    And the output contains "/strata/qwen"
+
+  Scenario: Remove a Strata selection is refused
+    Given the Strata model store is available
+    When I remove the Strata selection "strata:qwen:iq2_xs"
+    Then the exit code is 1
+    And the error contains "Strata manages its own model store"

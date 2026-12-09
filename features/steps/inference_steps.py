@@ -288,3 +288,29 @@ def step_no_strata_launch_started(context):
 def step_reused_strata_profile_not_stopped(context):
     assert context.strata_profile_running is True
     assert not any("--stop" in command for command in context.strata_commands)
+
+
+@given("a valid Strata inference config with a family selection")  # ty: ignore[call-non-callable]
+def step_valid_strata_family_config(context):
+    """Configure a Strata family selection on a dedicated local test port."""
+    context.config_file = ".arkai.yaml"
+    context.config_data = {
+        "agent": {"name": "opencode"},
+        "inference": {
+            "backend": "strata",
+            "model": "strata:qwen:iq2_xs",
+            "port": 9090,
+            "context_size": 4096,
+            "gpu_layers": -1,
+            "startup_timeout": 1,
+        },
+    }
+
+
+@then('the Strata launch selected family "{family}" and size "{size}"')  # ty: ignore[call-non-callable]
+def step_strata_launch_selected_family(context, family, size):
+    """The launch command targets the requested family and size."""
+    command = context.strata_launch_command
+    assert command, "No Strata launch command was recorded"
+    assert command[command.index("--family") + 1] == family
+    assert command[command.index("--model") + 1] == size

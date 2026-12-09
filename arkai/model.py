@@ -4,7 +4,7 @@ import argparse
 import os
 from pathlib import Path
 
-from arkai import config, model_splash, providers, utils
+from arkai import config, model_splash, model_strata, providers, utils
 from arkai.inference_backend import get_backend_names
 from arkai.model_store import ModelEntry
 
@@ -41,7 +41,10 @@ def ingest_cli_options(subparsers: argparse._SubParsersAction) -> None:
     download_parser = model_subparsers.add_parser("download", help="Download model from a provider")
     download_parser.add_argument(
         "model_ref",
-        help=("Provider-qualified model (hf:owner/model[:quantization] or ollama:model:tag)"),
+        help=(
+            "Provider-qualified model (hf:owner/model[:quantization], "
+            "ollama:model:tag, or strata:family:size)"
+        ),
     )
     list_parser = model_subparsers.add_parser("list", help="List available models")
     remove_parser = model_subparsers.add_parser("remove", help="Remove model")
@@ -93,8 +96,12 @@ def cmd_model_download(model_ref: str, backend: str | None = None) -> None:
     """Download a provider-qualified model into the Arkai model cache."""
     cfg = config.load_config()
     selected = backend or config.get_config_value(cfg, "inference.backend", "llama-cpp")
+    model_strata.check_backend(model_ref, selected)
     if selected == "splash":
         path = model_splash.SplashModelStore(cfg).download(model_ref)
+    elif selected == "strata":
+        model_strata.StrataModelStore(cfg).download(model_ref)
+        return
     else:
         path = providers.download_model(model_ref)
     utils.info(f"Downloaded {model_ref} to {path}")
@@ -110,9 +117,23 @@ def cmd_model_list(backend: str | None = None) -> None:
             if backend == "splash":
                 raise
             utils.warn(str(error))
+    strata_models: list[dict] = []
+    if backend is None or backend == "strata":
+        try:
+            strata_models = model_strata.StrataModelStore(config.load_config()).list_models()
+        except (RuntimeError, ValueError) as error:
+            if backend == "strata":
+                raise
+            utils.warn(str(error))
     if backend == "splash":
         if splash_models:
             _show_splash_models(splash_models)
+        else:
+            utils.info("No models found")
+        return
+    if backend == "strata":
+        if strata_models:
+            _show_strata_models(strata_models)
         else:
             utils.info("No models found")
         return
@@ -126,7 +147,7 @@ def cmd_model_list(backend: str | None = None) -> None:
     provider_models = providers.list_provider_models()
 
     # If neither found, inform user
-    if not gguf_files and not provider_models and not splash_models:
+    if not gguf_files and not provider_models and not splash_models and not strata_models:
         utils.info("No models found")
         return
 
@@ -151,6 +172,10 @@ def cmd_model_list(backend: str | None = None) -> None:
         utils.info("")
         _show_splash_models(splash_models)
 
+    if strata_models:
+        utils.info("")
+        _show_strata_models(strata_models)
+
 
 def _show_splash_models(entries: list[ModelEntry]) -> None:
     """Expose native identities and available inventory details."""
@@ -174,6 +199,22 @@ def _show_splash_models(entries: list[ModelEntry]) -> None:
             utils.info(f"    {role}: {source.get('repo')}@{source.get('revision') or 'local'}")
 
 
+def _show_strata_models(entries: list[dict]) -> None:
+    """Expose Strata's installed families and sizes as qualified references."""
+    utils.info("Strata models:")
+    for entry in entries:
+        family = entry.get("family")
+        size = entry.get("model") or entry.get("size")
+        if not isinstance(family, str) or not isinstance(size, str):
+            continue
+        installed = entry.get("installed", entry.get("complete"))
+        state = "installed" if installed is True else "not installed" if installed is False else ""
+        line = f"  strata:{family}:{size}"
+        if state:
+            line += f" [{state}]"
+        utils.info(line)
+
+
 def cmd_model_resolve(
     model_ref: str, backend: str | None = None, installation_id: str | None = None
 ) -> None:
@@ -182,6 +223,12 @@ def cmd_model_resolve(
     selected = backend or config.get_config_value(cfg, "inference.backend", "llama-cpp")
     if selected == "splash":
         path = model_splash.SplashModelStore(cfg).resolve(model_ref, installation_id)
+    elif selected == "strata":
+        if installation_id is not None:
+            raise RuntimeError("--id is only supported for Splash model installations")
+        model_strata.check_backend(model_ref, selected)
+        utils.info(model_strata.StrataModelStore(cfg).resolve(model_ref))
+        return
     elif installation_id is not None:
         raise RuntimeError("--id is only supported for Splash model installations")
     elif ":" in model_ref:
@@ -226,6 +273,11 @@ def cmd_model_remove(
         utils.info(
             f"Removed {model_name}; shared cache data retained for model prune --backend splash"
         )
+        return
+    if selected == "strata":
+        if installation_id is not None:
+            raise RuntimeError("--id is only supported for Splash model installations")
+        model_strata.StrataModelStore(cfg).remove(model_name)
         return
     if installation_id is not None:
         raise RuntimeError("--id is only supported for Splash model installations")

@@ -641,3 +641,33 @@ class TestGetConfigValue:
     def test_get_partial_path(self):
         cfg = {"a": {"b": "value"}}
         assert config.get_config_value(cfg, "a.b.c", default="default") == "default"
+
+
+def test_strata_model_validation_accepts_all_reference_forms() -> None:
+    """Strata selections accept qualified, bare-family, and legacy catalog IDs."""
+    for model in ("strata:qwen:iq2_xs", "qwen:iq2_xs", "q2_0"):
+        assert config.validate_config({"inference": {"backend": "strata", "model": model}})
+
+
+def test_strata_model_validation_rejects_malformed_references() -> None:
+    """Malformed Strata selections cannot start inference."""
+    for model in ("strata:qwen", "strata:qwen:iq2_xs:extra", "hf:owner/model"):
+        assert not config.validate_config({"inference": {"backend": "strata", "model": model}})
+
+
+def test_strata_model_validation_covers_profiles() -> None:
+    """Profile models follow the same Strata grammar as inference.model."""
+    cfg = {
+        "inference": {
+            "backend": "strata",
+            "profiles": {"coding": {"model": "strata:qwen:iq2_xs"}},
+        }
+    }
+    assert config.validate_config(cfg)
+    cfg["inference"]["profiles"]["broken"] = {"model": "strata:only-family"}
+    assert not config.validate_config(cfg)
+
+
+def test_strata_validation_leaves_other_backends_untouched() -> None:
+    """Non-Strata backends keep their own model reference semantics."""
+    assert config.validate_config({"inference": {"backend": "llama-cpp", "model": "model.gguf"}})

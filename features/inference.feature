@@ -96,3 +96,19 @@ Feature: Inference Engine Management
     When I run "arkai inference stop"
     Then the exit code is 0
     And Arkai did not stop the reused Strata profile
+
+  Scenario: Start Strata with a family selection
+    Given a valid Strata inference config with a family selection
+    And Arkai-managed Strata is installed for inference
+    When I run "arkai inference start"
+    Then the exit code is 0
+    And the Strata launch used Arkai's managed executable
+    And the Strata launch selected family "qwen" and size "iq2_xs"
+
+  Scenario: Strata family selection forms are interchangeable
+    Given a valid Strata inference config with a family selection
+    And Arkai-managed Strata is installed for inference
+    And Strata reports an identical profile already running
+    When I run "arkai inference start"
+    Then the exit code is 0
+    And Arkai records the Strata profile as reused

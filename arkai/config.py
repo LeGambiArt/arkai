@@ -260,6 +260,23 @@ def validate_config(
     if isinstance(profiles, dict) and profiles and not model:
         model = next(iter(profiles))
 
+    if inference_backend == "strata":
+        from arkai.model_strata import strata_model_parts
+
+        model_candidates = [model] if model else []
+        if isinstance(profiles, dict):
+            model_candidates.extend(
+                settings.get("model") for settings in profiles.values() if settings
+            )
+        for candidate in model_candidates:
+            if not isinstance(candidate, str) or not candidate:
+                continue
+            try:
+                strata_model_parts(candidate)
+            except ValueError as error:
+                utils.error(f"inference.model: {error}")
+                valid = False
+
     if not model:
         if require_model:
             utils.error("inference.model is required to start inference server")

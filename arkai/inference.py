@@ -353,6 +353,13 @@ def _stop_strata_profile(backend: StrataBackend, path: str, profile: str) -> Non
         raise RuntimeError(f"Strata profile {profile} is still running; Arkai state was preserved")
 
 
+def _strata_model_reference(model: str) -> str:
+    """Normalize a Strata selection for state recording and comparisons."""
+    from arkai.model_strata import strata_model_reference
+
+    return strata_model_reference(model)
+
+
 def _cmd_inference_start_strata(
     backend: StrataBackend,
     command: list[str],
@@ -449,6 +456,7 @@ def _cmd_inference_start_strata(
     state = {
         "backend": "strata",
         "model": model,
+        "model_reference": _strata_model_reference(model),
         "gpu_layers": "managed by Strata" if gpu_layers == -1 else gpu_layers,
         "context_size": context_size,
         "port": port,
@@ -526,6 +534,8 @@ def cmd_inference_start(
 
     port = config.get_config_value(cfg, "inference.port", 8081)
     model, sampling = config.resolve_model(cfg)
+    if config.get_config_value(cfg, "inference.backend") == "strata" and isinstance(model, str):
+        model = _strata_model_reference(model)
     context_size_val = config.get_config_value(cfg, "inference.context_size", 65536)
     gpu_layers_val = config.get_config_value(cfg, "inference.gpu_layers", -1)
     selected_backend = get_backend(config.get_config_value(cfg, "inference.backend", "llama-cpp"))

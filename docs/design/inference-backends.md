@@ -34,6 +34,12 @@ installation (`arkai tools install`) over `PATH` discovery whenever
 release family (Splash 1.x) rather than a single patch version, and a
 mismatched family is refused.
 
+Strata model selections are normalized to `strata:family:size` before the
+running-service comparison, so equivalent forms reuse the same profile.
+Family selections translate to Strata's `--family`/`--model` flags; a bare
+catalog ID keeps the legacy single `--model` flag. The recorded state keeps
+both the normalized reference (`model_reference`) and the selection.
+
 ## Implementation map
 
 - Registry/contract: `arkai/inference_backend.py`

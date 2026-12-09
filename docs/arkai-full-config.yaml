@@ -50,7 +50,7 @@ agent:
 inference:
   # enabled: true # Default: start inference when needed; false errors if it is not already running.
   backend: llama-cpp # Default backend: llama-cpp, mlx, splash, or strata.
-  # model: null # Default: unset; set this or pass --model to start local inference.
+  # model: null # Default: unset; set this or pass --model. Strata uses strata:family:size (or family:size / a catalog ID).
   # path: null # Default: backend executable; Splash/Strata prefer Arkai's managed install.
   # port: 8081 # Default inference API port.
   # gpu_layers: -1 # Default: offload all supported layers; Strata requires -1.

@@ -515,3 +515,107 @@ def test_global_status_reports_strata_profile_and_ownership(
     output = capsys.readouterr().out
     assert "Strata profile launch-q2-0-64k; reused" in output
     assert "PID None" not in output
+
+
+@pytest.mark.parametrize("model", ["strata:qwen:iq2_xs", "qwen:iq2_xs"])
+def test_family_selection_translates_to_family_and_size_flags(model: str) -> None:
+    """Both family-selection forms build the same --family/--model launch."""
+    with patch("arkai.inference_strata.utils.resolve_binary", return_value="/bin/strata"):
+        command = StrataBackend().build_command("strata", model, 9090, -1, 65536)
+
+    assert command[:6] == ["/bin/strata", "launch", "--family", "qwen", "--model", "iq2_xs"]
+    assert command[6:] == [
+        "--context",
+        "65536",
+        "--access",
+        "local",
+        "--port",
+        "9090",
+        "--tune",
+        "skip",
+        "--no-tui",
+        "--output",
+        "json",
+    ]
+
+
+def test_plan_command_keeps_family_flags() -> None:
+    """The side-effect-free plan variant preserves the family selection."""
+    with patch("arkai.inference_strata.utils.resolve_binary", return_value="/bin/strata"):
+        command = StrataBackend().build_command("strata", "strata:qwen:iq2_xs", 9090, -1, 65536)
+    plan = StrataBackend().build_plan_command(command)
+    assert plan[:2] == ["/bin/strata", "launch"]
+    assert "--plan" in plan
+    assert plan[plan.index("--family") + 1] == "qwen"
+
+
+def test_malformed_family_selection_is_refused() -> None:
+    """A malformed reference fails before any Strata command runs."""
+    with (
+        patch("arkai.inference_strata.utils.resolve_binary", return_value="/bin/strata"),
+        pytest.raises(ValueError, match="Strata model"),
+    ):
+        StrataBackend().build_command("strata", "strata:qwen", 9090, -1, 65536)
+
+
+@pytest.mark.parametrize("model", ["strata:qwen:iq2_xs", "qwen:iq2_xs"])
+def test_start_records_normalized_reference_in_state(
+    tmp_path: Path, monkeypatch, model: str
+) -> None:
+    """Equivalent selections record one canonical reference and reuse the profile."""
+    cfg = {
+        "inference": {
+            "backend": "strata",
+            "model": model,
+            "port": 9090,
+            "context_size": 65536,
+            "gpu_layers": -1,
+            "startup_timeout": 1,
+        }
+    }
+    process = MagicMock(returncode=0, stdout=_launch_result(), stderr="")
+    with (
+        patch.object(config, "load_config", return_value=cfg),
+        patch.object(inference, "is_inference_running", return_value=False),
+        patch("arkai.inference_strata.utils.resolve_binary", return_value="/bin/strata"),
+        patch.object(inference.utils, "get_pid_dir", return_value=str(tmp_path)),
+        patch.object(inference.utils, "run_command", return_value=(0, _plan(), "")),
+        patch.object(inference, "_is_inference_server_healthy", return_value=True),
+        patch.object(inference.subprocess, "run", return_value=process) as launch,
+    ):
+        inference.cmd_inference_start()
+
+    command = launch.call_args.args[0]
+    assert command[2:6] == ["--family", "qwen", "--model", "iq2_xs"]
+    state = inference.utils.load_yaml(str(tmp_path / "inference.state"))
+    assert state["model"] == "strata:qwen:iq2_xs"
+    assert state["model_reference"] == "strata:qwen:iq2_xs"
+
+
+def test_start_reuses_running_profile_across_equivalent_forms(tmp_path: Path) -> None:
+    """A running profile selected as one form is reused by the equivalent form."""
+    cfg = {
+        "inference": {
+            "backend": "strata",
+            "model": "qwen:iq2_xs",
+            "port": 9090,
+            "context_size": 65536,
+            "gpu_layers": -1,
+        }
+    }
+    state = {
+        "backend": "strata",
+        "model": "strata:qwen:iq2_xs",
+        "model_reference": "strata:qwen:iq2_xs",
+        "context_size": 65536,
+        "port": 9090,
+    }
+    with (
+        patch.object(config, "load_config", return_value=cfg),
+        patch.object(inference, "is_inference_running", return_value=True),
+        patch.object(inference, "_load_inference_state", return_value=state),
+        patch.object(inference.subprocess, "run") as launch,
+    ):
+        inference.cmd_inference_start()
+
+    launch.assert_not_called()

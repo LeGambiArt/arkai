@@ -36,12 +36,12 @@ class StrataBackend:
                 "Strata selects GPU execution automatically; remove inference.gpu_layers"
             )
 
+        from arkai.model_strata import strata_model_parts
+
         binary = utils.resolve_binary(path, search_path=not path_is_configured)
-        return [
+        base = [
             binary,
             "launch",
-            "--model",
-            model,
             "--context",
             str(context_size),
             "--access",
@@ -54,6 +54,11 @@ class StrataBackend:
             "--output",
             "json",
         ]
+        parts = strata_model_parts(model)
+        if parts is not None:
+            family, size = parts
+            return [binary, "launch", "--family", family, "--model", size, *base[2:]]
+        return [binary, "launch", "--model", model, *base[2:]]
 
     def build_plan_command(self, command: list[str]) -> list[str]:
         """Return the side-effect-free plan variant of a launch command."""

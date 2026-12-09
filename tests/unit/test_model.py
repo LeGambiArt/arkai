@@ -2,11 +2,11 @@
 
 import os
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
-from arkai import model, providers, utils
+from arkai import config, model, providers, utils
 
 
 @pytest.fixture(autouse=True)
@@ -282,3 +282,57 @@ class TestCmdModelRemove:
         ):
             with pytest.raises(RuntimeError, match="Model not found: hf:org/missing"):
                 model.cmd_model_remove("hf:org/missing")
+
+
+def test_model_operations_dispatch_to_strata_store(
+    isolated_model_home, monkeypatch, capsys
+) -> None:
+    """Model management routes Strata selections to the Strata store."""
+    cfg = {"inference": {"backend": "strata"}}
+    monkeypatch.setattr(config, "load_config", lambda: cfg)
+    store = MagicMock()
+    store.download.return_value = "strata:qwen:iq2_xs"
+    store.resolve.return_value = "/strata/qwen"
+    with patch.object(model.model_strata, "StrataModelStore", return_value=store):
+        model.cmd_model_download("strata:qwen:iq2_xs")
+        model.cmd_model_resolve("qwen:iq2_xs")
+        model.cmd_model_remove("strata:qwen:iq2_xs")
+
+    store.download.assert_called_once_with("strata:qwen:iq2_xs")
+    store.resolve.assert_called_once_with("qwen:iq2_xs")
+    store.remove.assert_called_once_with("strata:qwen:iq2_xs")
+    output = capsys.readouterr().out
+    assert "/strata/qwen" in output
+
+
+def test_strata_qualified_reference_is_refused_on_other_backends(
+    isolated_model_home, monkeypatch
+) -> None:
+    """A strata: reference cannot download through another backend."""
+    cfg = {"inference": {"backend": "llama-cpp"}}
+    monkeypatch.setattr(config, "load_config", lambda: cfg)
+    with pytest.raises(ValueError, match="inference.backend: strata"):
+        model.cmd_model_download("strata:qwen:iq2_xs")
+
+
+def test_model_list_shows_strata_models(isolated_model_home, monkeypatch, capsys) -> None:
+    """Unfiltered listing includes Strata's installed selections."""
+    monkeypatch.setattr(config, "load_config", lambda: {"inference": {"backend": "strata"}})
+    entries = [
+        {"family": "qwen", "model": "iq2_xs", "installed": True},
+        {"family": "ornith", "model": "Q4_K_M", "installed": False},
+    ]
+    store = MagicMock()
+    store.list_models.return_value = entries
+    splash_store = MagicMock()
+    splash_store.list_models.return_value = []
+    with (
+        patch.object(model.model_strata, "StrataModelStore", return_value=store),
+        patch.object(model.model_splash, "SplashModelStore", return_value=splash_store),
+    ):
+        model.cmd_model_list()
+
+    output = capsys.readouterr().out
+    assert "Strata models:" in output
+    assert "strata:qwen:iq2_xs [installed]" in output
+    assert "strata:ornith:Q4_K_M [not installed]" in output

@@ -11,13 +11,14 @@ on the selected provider or inference backend.
 
 - Provider downloads are cached by `arkai.providers`; local GGUF files
   are stored under Arkai's model data directory.
-- Splash selections use Splash's native metadata and installation layout.
-  Arkai's bridge calls the supported installer interface (verified per
-  release family, Splash 1.x) and returns a validated inventory rather than
-  treating native selections as GGUF files. Newer 1.x releases without the
-  legacy packed-package module keep managing selections; packed packages
-  are refused on those releases.
-- Git/provider caches and Splash's Hub/weight caches are separate stores.
+- Strata selections are addressed by family and size
+  (`strata:family:size`, or `family:size` when the backend is Strata;
+  a bare catalog ID remains the legacy form). The Strata store
+  (`arkai/model_strata.py`) delegates to Strata's CLI: listing parses
+  `strata models list`, downloading reports the launch plan and
+  provisions directly through a transient launch (Strata's own `--yes`
+  consent), and removal is refused because Strata owns its model
+  store. Inference start keeps its separate provisioning gate.
 
 ## Safety properties
 
@@ -36,8 +37,9 @@ it is not part of Splash's native install flow.
 - Provider cache: `arkai/providers.py`
 - Splash store and inventory: `arkai/model_splash.py`,
   `arkai/model_store.py`, `arkai/splash_bridge.py`
+- Strata store and references: `arkai/model_strata.py`
 - Unit/BDD coverage: `tests/unit/test_model.py`,
   `tests/unit/test_providers.py`, `tests/unit/test_splash_models.py`,
-  `features/model.feature`
+  `tests/unit/test_model_strata.py`, `features/model.feature`
 - User instructions: [Models and
 inference](../guides/models-and-inference.md)
