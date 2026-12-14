@@ -134,6 +134,11 @@ Feature: Agent Execution
     When I run "arkai agent start" with "--agent pi --cloud custom" in a TTY
     Then the agent configuration maps the model to its own protocol
 
+  Scenario: Pi registers Arkai's Gemini thought-signature extension for custom clouds
+    Given a custom cloud provider with a model that has no context window
+    When I run "arkai agent start" with "--agent pi --cloud custom" in a TTY
+    Then the agent registers the Gemini thought-signature extension
+
   Scenario: OpenCode rejects a custom cloud model protocol that differs from its provider
     Given a custom cloud provider whose model overrides the provider protocol
     When I run "arkai agent start" with "--cloud custom" in a TTY

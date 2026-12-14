@@ -1367,8 +1367,12 @@ def test_pi_custom_provider_registers_models_and_selects_default(
     assert anthropic_provider["baseUrl"] == "https://anthropic-gateway.example"
     assert anthropic_provider["api"] == "anthropic-messages"
     assert [model["id"] for model in anthropic_provider["models"]] == ["claude-model-id"]
+    extension_path = runtime_agent_dir / ".arkai" / "gemini-thought-signature.js"
+    assert extension_path.is_file()
     assert spec.command == [
         "/bin/pi",
+        "--extension",
+        str(extension_path),
         "--models",
         "arkai-custom/org/model-one,arkai-custom/org/model-two,"
         "openai/gpt-model-id,anthropic/claude-model-id",
@@ -1437,6 +1441,110 @@ def test_pi_custom_sandbox_passes_key_and_exact_endpoint_allowlist(
             shutil.rmtree(path)
         else:
             path.unlink(missing_ok=True)
+
+
+def test_pi_custom_stages_gemini_thought_signature_extension(tmp_path: Path, monkeypatch) -> None:
+    """Custom cloud launches bundle Arkai's Gemini thought-signature extension."""
+    monkeypatch.setattr(agent_pi, "get_global_agent_dir", lambda: tmp_path / "pi-agent")
+    monkeypatch.setattr(agent_pi, "get_install_dir", lambda: tmp_path / "arkai-pi")
+    monkeypatch.setenv("TEAM_MODEL_KEY", "provider-secret")
+    monkeypatch.setenv("OPENAI_GATEWAY_KEY", "openai-secret")
+    with patch("arkai.wtmcp.is_wtmcp_running", return_value=False):
+        spec = agent_pi.build_launch_spec(
+            "/bin/pi",
+            _custom_cloud_cfg(),
+            None,
+            False,
+            str(tmp_path),
+            cloud_services=["custom"],
+        )
+
+    runtime_agent_dir = Path(spec.environment["PI_CODING_AGENT_DIR"])
+    extension_path = runtime_agent_dir / ".arkai" / "gemini-thought-signature.js"
+    assert str(extension_path) in spec.command
+    assert spec.command.index("--extension") < spec.command.index("--models")
+    source = extension_path.read_text(encoding="utf-8")
+    assert "provider_stream_event" in source
+    assert "gemini-thought-signature" in source
+    assert extension_path.stat().st_mode & 0o777 == 0o600
+    for path in spec.cleanup_paths:
+        if path.is_dir():
+            shutil.rmtree(path)
+        else:
+            path.unlink(missing_ok=True)
+
+
+def test_pi_custom_gemini_extension_cleanup_removes_staged_file(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The staged Gemini extension is removed with the private agent directory."""
+    monkeypatch.setattr(agent_pi, "get_global_agent_dir", lambda: tmp_path / "pi-agent")
+    monkeypatch.setattr(agent_pi, "get_install_dir", lambda: tmp_path / "arkai-pi")
+    monkeypatch.setenv("TEAM_MODEL_KEY", "provider-secret")
+    monkeypatch.setenv("OPENAI_GATEWAY_KEY", "openai-secret")
+    with patch("arkai.wtmcp.is_wtmcp_running", return_value=False):
+        spec = agent_pi.build_launch_spec(
+            "/bin/pi",
+            _custom_cloud_cfg(),
+            None,
+            False,
+            str(tmp_path),
+            cloud_services=["custom"],
+        )
+
+    runtime_agent_dir = Path(spec.environment["PI_CODING_AGENT_DIR"])
+    extension_path = runtime_agent_dir / ".arkai" / "gemini-thought-signature.js"
+    assert extension_path.is_file()
+    for path in spec.cleanup_paths:
+        if path.is_dir():
+            shutil.rmtree(path)
+        else:
+            path.unlink(missing_ok=True)
+    assert not extension_path.exists()
+
+
+def test_pi_custom_fails_when_gemini_extension_source_is_missing(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A missing bundled Gemini extension fails the launch instead of silently dropping it."""
+    monkeypatch.setattr(agent_pi, "get_global_agent_dir", lambda: tmp_path / "pi-agent")
+    monkeypatch.setattr(agent_pi, "get_install_dir", lambda: tmp_path / "arkai-pi")
+    monkeypatch.setenv("TEAM_MODEL_KEY", "provider-secret")
+    monkeypatch.setenv("OPENAI_GATEWAY_KEY", "openai-secret")
+    original = Path.is_file
+
+    def missing_extension(path: Path) -> bool:
+        if path.name == "pi_gemini_thought_signature.js":
+            return False
+        return original(path)
+
+    monkeypatch.setattr(Path, "is_file", missing_extension)
+    with (
+        patch("arkai.wtmcp.is_wtmcp_running", return_value=False),
+        pytest.raises(RuntimeError, match="Arkai Pi extension is missing"),
+    ):
+        agent_pi.build_launch_spec(
+            "/bin/pi",
+            _custom_cloud_cfg(),
+            None,
+            False,
+            str(tmp_path),
+            cloud_services=["custom"],
+        )
+
+
+def test_pi_openai_cloud_does_not_stage_gemini_extension(tmp_path: Path, monkeypatch) -> None:
+    """The managed Gemini extension is only staged for custom cloud launches."""
+    agent_dir = tmp_path / "pi-agent"
+    agent_dir.mkdir()
+    monkeypatch.setattr(agent_pi, "get_global_agent_dir", lambda: agent_dir)
+    with patch("arkai.wtmcp.is_wtmcp_running", return_value=False):
+        spec = agent_pi.build_launch_spec(
+            "/bin/pi", _cfg(), None, False, str(tmp_path), cloud_services=["openai"]
+        )
+
+    assert "--extension" not in spec.command
+    assert not (agent_dir / ".arkai" / "gemini-thought-signature.js").exists()
 
 
 def test_pi_custom_model_override_selects_provider_alias(tmp_path: Path, monkeypatch) -> None:

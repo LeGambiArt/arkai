@@ -458,13 +458,25 @@ def step_run_pi_agent_with_custom_cloud(context):
     global_agent_dir = Path(tempfile.mkdtemp(prefix="pi-behave-global-"))
     install_dir = Path(tempfile.mkdtemp(prefix="pi-behave-install-"))
     captured_model_text: list[str] = []
+    captured_extension_text: list[str] = []
+    captured_command: list[list[str]] = []
 
     def capture_launch(spec, capture_stdout=False):
         # Pi writes models.json with mkstemp before the spec is returned;
         # read it from the private agent dir before that directory is used.
         # Scenario-level mocks patch builtins.open and os.listdir, so read
         # the file bytes directly with os.open.
+        captured_command.append(list(spec.command))
         for path in spec.cleanup_paths:
+            extension_path = Path(path) / ".arkai" / "gemini-thought-signature.js"
+            try:
+                descriptor = os.open(extension_path, os.O_RDONLY)
+                try:
+                    captured_extension_text.append(os.read(descriptor, 4 << 20).decode("utf-8"))
+                finally:
+                    os.close(descriptor)
+            except OSError:
+                pass
             models_path = Path(path) / "models.json"
             try:
                 descriptor = os.open(models_path, os.O_RDONLY)
@@ -525,6 +537,21 @@ def step_run_pi_agent_with_custom_cloud(context):
     context.stdout = stdout_capture.getvalue()
     context.stderr = stderr_capture.getvalue()
     context.pi_models_text = captured_model_text[0] if captured_model_text else None
+    context.pi_extension_text = captured_extension_text[0] if captured_extension_text else None
+    context.pi_command = captured_command[0] if captured_command else None
+
+
+@then("the agent registers the Gemini thought-signature extension")  # ty: ignore[call-non-callable]
+def step_agent_registers_gemini_thought_signature_extension(context):
+    """Pi custom cloud launches pass Arkai's managed Gemini extension to Pi."""
+    assert context.exit_code == 0, context.stderr
+    assert context.pi_command is not None, "Pi launch command was not captured"
+    assert context.pi_extension_text is not None, "Gemini extension was not staged"
+    command = context.pi_command
+    extension_index = command.index("--extension")
+    assert command[extension_index + 1].endswith("/.arkai/gemini-thought-signature.js")
+    assert "gemini-thought-signature" in context.pi_extension_text
+    assert "provider_stream_event" in context.pi_extension_text
 
 
 @then("the agent configuration maps the model to its own protocol")  # ty: ignore[call-non-callable]

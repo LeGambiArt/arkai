@@ -341,17 +341,23 @@ def _merge_custom_provider_models(
         raise
 
 
-def _ensure_vertex_anthropic_extension(agent_dir: Path, package_json: str) -> Path:
-    """Install Arkai's Pi adapter for Anthropic models served by Vertex AI."""
-    extension_source = Path(__file__).with_name("pi_vertex_anthropic.js")
+def _ensure_arkai_extension(
+    agent_dir: Path,
+    source_name: str,
+    extension_name: str,
+    substitutions: dict[str, str] | None = None,
+) -> Path:
+    """Install an Arkai-bundled Pi extension into the agent directory."""
+    extension_source = Path(__file__).with_name(source_name)
     if not extension_source.is_file():
-        raise RuntimeError(f"Pi Vertex Anthropic extension is missing: {extension_source}")
+        raise RuntimeError(f"Arkai Pi extension is missing: {extension_source}")
     extensions_dir = agent_dir / ".arkai"
     extensions_dir.mkdir(parents=True, exist_ok=True)
-    extension_path = extensions_dir / "google-vertex-anthropic.js"
-    source = extension_source.read_text(encoding="utf-8").replace(
-        '"__ARKAI_PI_PACKAGE_JSON__"', json.dumps(package_json)
-    )
+    extension_path = extensions_dir / extension_name
+    source = extension_source.read_text(encoding="utf-8")
+    for placeholder, value in (substitutions or {}).items():
+        source = source.replace(placeholder, value)
+
     try:
         if extension_path.read_text(encoding="utf-8") == source:
             return extension_path
@@ -359,7 +365,7 @@ def _ensure_vertex_anthropic_extension(agent_dir: Path, package_json: str) -> Pa
         pass
 
     descriptor, filename = tempfile.mkstemp(
-        prefix="arkai-vertex-", suffix=".js", dir=extensions_dir
+        prefix="arkai-extension-", suffix=".js", dir=extensions_dir
     )
     temporary_path = Path(filename)
     try:
@@ -372,6 +378,25 @@ def _ensure_vertex_anthropic_extension(agent_dir: Path, package_json: str) -> Pa
         temporary_path.unlink(missing_ok=True)
         raise
     return extension_path
+
+
+def _ensure_vertex_anthropic_extension(agent_dir: Path, package_json: str) -> Path:
+    """Install Arkai's Pi adapter for Anthropic models served by Vertex AI."""
+    return _ensure_arkai_extension(
+        agent_dir,
+        "pi_vertex_anthropic.js",
+        "google-vertex-anthropic.js",
+        substitutions={'"__ARKAI_PI_PACKAGE_JSON__"': json.dumps(package_json)},
+    )
+
+
+def _ensure_gemini_thought_signature_extension(agent_dir: Path) -> Path:
+    """Install Arkai's Pi adapter for Gemini signatures on OpenAI-compatible gateways."""
+    return _ensure_arkai_extension(
+        agent_dir,
+        "pi_gemini_thought_signature.js",
+        "gemini-thought-signature.js",
+    )
 
 
 def _find_pi_package_json(agent_path: str) -> str:
@@ -664,7 +689,7 @@ def build_launch_spec(
             else cloud_config_utils.custom_cloud_environment(custom_cloud_config)
         )
     pi_package_json = _find_pi_package_json(agent_path) if cloud_provider == "vertex" else None
-    vertex_extension_path: Path | None = None
+    managed_extensions: list[Path] = []
     mcp_available = wtmcp_port is not None and wtmcp.is_wtmcp_running(wtmcp_port)
     if is_cloud:
         if cloud_provider == "custom":
@@ -693,6 +718,10 @@ def build_launch_spec(
                     selected_provider_id,
                     selected_custom_model,
                 )
+                # Gemini behind an OpenAI-compatible gateway (EnMaaS, LiteLLM) drops
+                # the thought signatures the API requires on replayed tool calls;
+                # the managed extension captures and re-attaches them for this launch.
+                managed_extensions.append(_ensure_gemini_thought_signature_extension(agent_dir))
             except Exception:
                 shutil.rmtree(agent_dir, ignore_errors=True)
                 raise
@@ -704,8 +733,8 @@ def build_launch_spec(
             catalog_models = _load_vertex_anthropic_models(agent_dir)
             if catalog_models:
                 _merge_vertex_anthropic_models(agent_dir, catalog_models)
-                vertex_extension_path = _ensure_vertex_anthropic_extension(
-                    agent_dir, pi_package_json
+                managed_extensions.append(
+                    _ensure_vertex_anthropic_extension(agent_dir, pi_package_json)
                 )
         cleanup_paths = [agent_dir] if cloud_provider == "custom" else []
         try:
@@ -754,8 +783,8 @@ def build_launch_spec(
             model_provider = "openai"
             model_patterns = f"{model_provider}/*"
         agent_args = []
-        if vertex_extension_path is not None:
-            agent_args.extend(["--extension", str(vertex_extension_path)])
+        for extension_path in managed_extensions:
+            agent_args.extend(["--extension", str(extension_path)])
         agent_args.extend(["--models", model_patterns])
         selected_cloud_model = selected_custom_model_reference or cloud_model
         if cloud_provider == "custom" and selected_custom_model is not None:

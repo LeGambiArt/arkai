@@ -103,6 +103,18 @@ inherit the provider's. Per-model protocols are supported by the `pi` and
 `omp` agents; Crush and OpenCode reject a configuration whose model
 protocol differs from its provider's.
 
+Gemini models served behind an OpenAI-compatible gateway additionally
+require the gateway to return the Gemini thought signature on tool calls,
+which the Chat Completions API carries as a non-standard
+`extra_content.google.thought_signature` field. Pi drops that field, so
+Gemini rejects replayed tool calls. For `--agent pi --cloud custom`
+launches Arkai bundles a managed Pi extension that captures the signature
+from the stream and re-attaches it to outgoing requests, staged in the
+private agent directory under `.arkai/gemini-thought-signature.js` and
+passed to Pi with `--extension`. It is a no-op for providers that speak
+other protocols and for gateways that emit the signature elsewhere. The
+extension is bundled with Arkai; no separate installation is needed.
+
 Export the variable before launching, then select the provider with
 `--cloud custom`. If several providers are configured, `default_provider`
 is required; `--model` can select a model or `provider-id/model-id`. For
