@@ -4,6 +4,7 @@ import argparse
 import copy
 import os
 import sys
+from pathlib import Path
 from typing import Any
 
 from arkai import utils
@@ -53,6 +54,9 @@ DEFAULTS = {
         "chunk_overlap": 50,
         "embedding_model": None,
         "max_search_results": 15,
+    },
+    "skills": {
+        "directories": [],
     },
 }
 
@@ -350,6 +354,13 @@ def validate_config(
         utils.error(f"inference.startup_timeout must be a positive integer, got {startup_timeout}")
         valid = False
 
+    # Validate skills directories
+    try:
+        get_skills_directories(config)
+    except RuntimeError as error:
+        utils.error(str(error))
+        valid = False
+
     # Validate sandbox volumes at root level
     root_volumes = get_config_value(config, "sandbox.volume", [])
     if root_volumes:
@@ -420,6 +431,50 @@ def resolve_model(config: dict) -> tuple[str, dict[str, float | int]]:
     if not selected:
         raise RuntimeError("inference.model is required to start inference server")
     return selected, defaults
+
+
+def get_skills_directories(cfg: dict) -> list[str]:
+    """Resolve the configured skill directories to absolute paths.
+
+    Reads ``skills.directories`` from the merged configuration. Entries may be
+    absolute, ``~``-relative, or relative to the current working directory.
+    ``~`` is expanded, relative paths are resolved against ``os.getcwd()``,
+    duplicates are removed preserving order, and every entry must be an
+    existing directory.
+
+    Returns:
+        Absolute paths of the configured skill directories.
+
+    Raises:
+        RuntimeError: If the value is not a list of non-empty strings or a
+            directory does not exist. The message names the offending path.
+    """
+    skills = cfg.get("skills", {})
+    if skills is None:
+        return []
+    if not isinstance(skills, dict):
+        raise RuntimeError(f"skills must be a mapping, got {skills!r}")
+    directories = skills.get("directories", [])
+    if directories is None:
+        return []
+    if not isinstance(directories, list):
+        raise RuntimeError(f"skills.directories must be a list, got {directories!r}")
+    resolved: list[str] = []
+    for entry in directories:
+        if not isinstance(entry, str) or not entry.strip():
+            raise RuntimeError(
+                f"skills.directories entries must be non-empty strings, got {entry!r}"
+            )
+        expanded = utils.expand_home_path(entry.strip())
+        if not os.path.isabs(expanded):
+            expanded = os.path.join(os.getcwd(), expanded)
+        expanded = str(Path(expanded).resolve())
+        if expanded not in resolved:
+            resolved.append(expanded)
+    for path in resolved:
+        if not os.path.isdir(path):
+            raise RuntimeError(f"skills.directories: directory does not exist: {path}")
+    return resolved
 
 
 def get_config_value(config: dict, key: str, default: Any = None) -> Any:

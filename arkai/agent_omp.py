@@ -63,18 +63,25 @@ def get_agent_dir() -> Path:
     return get_install_dir() / "agent"
 
 
-def _write_spelling_config_overlay(agent_dir: Path) -> Path:
-    """Write a private one-shot OMP config that disables Apple text checking."""
+def _write_launch_config_overlay(agent_dir: Path, skills_dirs: list[str]) -> Path:
+    """Write a private one-shot OMP config for per-launch overrides.
+
+    Carries the spelling defaults and, when configured, ``skills.customDirectories``
+    pointing at the user's skill directories.
+    """
+    overlay: dict = {"spelling": _OMP_SPELLING_SETTINGS}
+    if skills_dirs:
+        overlay["skills"] = {"customDirectories": list(skills_dirs)}
     descriptor, filename = tempfile.mkstemp(
-        prefix="arkai-omp-spelling-", suffix=".yml", dir=agent_dir
+        prefix="arkai-omp-launch-", suffix=".yml", dir=agent_dir
     )
     overlay_path = Path(filename)
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as overlay:
-            os.fchmod(overlay.fileno(), 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as overlay_file:
+            os.fchmod(overlay_file.fileno(), 0o600)
             yaml.safe_dump(
-                {"spelling": _OMP_SPELLING_SETTINGS},
                 overlay,
+                overlay_file,
                 sort_keys=False,
             )
     except Exception:
@@ -454,7 +461,9 @@ def build_launch_spec(
         cleanup_paths = []
 
     try:
-        spelling_config = _write_spelling_config_overlay(agent_dir)
+        spelling_config = _write_launch_config_overlay(
+            agent_dir, config.get_skills_directories(cfg)
+        )
     except Exception:
         for path in cleanup_paths:
             if path.is_dir():

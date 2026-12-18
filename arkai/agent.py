@@ -770,6 +770,13 @@ def _build_sandbox_cmd(
     profile_volumes = profile.get("volume", [])
     try:
         volumes = _merge_volumes(profile_volumes, cli_volumes)
+        skills_directories = config.get_skills_directories(cfg)
+        mounted_paths = {volume.partition(":")[0] for volume in volumes if isinstance(volume, str)}
+        for skills_dir in skills_directories:
+            mount = f"{skills_dir}:ro"
+            if skills_dir not in mounted_paths:
+                volumes.append(mount)
+                mounted_paths.add(skills_dir)
     except RuntimeError as e:
         raise RuntimeError(f"Volume configuration error: {e}") from e
 

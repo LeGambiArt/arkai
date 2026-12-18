@@ -15,6 +15,7 @@ use and feature design.
 - [RAG](guides/rag.md)
 - [Vector database](guides/vector-database.md)
 - [Managed tools](guides/tools.md)
+- [Skills](guides/skills.md)
 - [Benchmarking](guides/benchmarking.md)
 
 ## Feature design

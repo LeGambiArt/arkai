@@ -107,6 +107,7 @@ def _clean_patches(context):
         "remove_patch",
         "glob_patch",
         "listdir_patch",
+        "isdir_patch",
     ]
     for patch_name in patches_to_clean:
         if hasattr(context, patch_name):
@@ -240,6 +241,22 @@ def before_scenario(context, scenario):
 
     context.glob_patch = patch.object(Path, "glob", mock_glob)
     context.glob_patch.start()
+
+    # Mock os.path.isdir to recognize mocked directories. Behave's filesystem
+    # mocks prevent real directory creation, so a scenario that declares an
+    # existing skills directory registers it in context.existing_files with a
+    # trailing separator (see the "a skills directory ..." step). Anything not
+    # registered falls back to the real check.
+    _real_isdir = os.path.isdir
+
+    def mock_isdir(path):
+        path_str = str(path)
+        if path_str in context.existing_files or f"{path_str}/" in context.existing_files:
+            return True
+        return _real_isdir(path_str)
+
+    context.isdir_patch = patch.object(os.path, "isdir", side_effect=mock_isdir)
+    context.isdir_patch.start()
 
     # Mock os.listdir to return files from existing_files in the given directory
     def mock_listdir(path):

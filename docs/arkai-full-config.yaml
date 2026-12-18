@@ -137,3 +137,15 @@ rag: {} # Default mapping; replace {} with entries from the commented block to o
 #   chunk_overlap: 50 # Default overlap; must be less than chunk_size.
 #   embedding_model: null # Default: all-MiniLM-L6-v2.
 #   max_search_results: 15 # Default number of passages retrieved.
+
+skills: {} # Default mapping; replace {} with entries from the commented block to override.
+# skills:
+#   directories: [] # Default: no extra skill directories. List directories here to
+#     # make their skills available to the agent on every launch. Entries may be
+#     # absolute, start with '~/' (expanded from the home directory), or be
+#     # relative to the current working directory (absolute recommended).
+#     # Duplicates after expansion are removed, preserving order. Every entry
+#     # must be an existing directory; a missing or non-directory path fails
+#     # validation and aborts the launch with an error naming the path.
+#     # Directories are exposed read-only and are mounted read-only in
+#     # sandboxes.

@@ -256,6 +256,9 @@ def build_launch_spec(
                 "model": f"local-llm/{model_id}",
             }
         )
+    skills_directories = config.get_skills_directories(cfg)
+    if skills_directories:
+        config_data["skills"] = skills_directories
     if wtmcp_port is not None:
         config_data["mcp"] = {
             "wtmcp": {

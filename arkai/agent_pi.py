@@ -798,6 +798,8 @@ def build_launch_spec(
         from arkai.agent import _get_agent_model_id
 
         agent_args = ["--model", f"local-llm/{_get_agent_model_id(cfg)}"]
+    for skills_directory in config.get_skills_directories(cfg):
+        agent_args.extend(["--skill", skills_directory])
     theme = config.get_config_value(cfg, "agent.theme")
     if theme is not None:
         agent_args.extend(["--use-theme", theme])
