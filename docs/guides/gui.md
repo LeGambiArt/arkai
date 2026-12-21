@@ -1,0 +1,85 @@
+# GUI browser session server
+
+Arkai can run a local web GUI for starting and interacting with coding
+agent sessions. The GUI is served by a small HTTP server that ships with
+the `arkai` package; it binds to `127.0.0.1` only and is meant for use on
+your own machine.
+
+## Start and stop
+
+```bash
+arkai server start            # prints the URL, opens a browser tab
+arkai server start --port 8766 --no-browser
+arkai server status           # shows the URL including the access token
+arkai status                  # also prints the Server line with the token
+arkai server stop             # stops the server and its agent sessions
+```
+
+The URL looks like `http://127.0.0.1:8765/?token=...`. Every request,
+including static assets, requires the token (query parameter `?token=` or
+the `X-Arkai-Gui-Token:` header). Bind is always loopback; the server
+never listens on a non-loopback interface.
+
+## Access token handling
+
+The token is random per start unless you pin one with `server.token` or
+`arkai server start --token`. It is printed by `arkai server status` and
+by `arkai status` (for now, deliberately). That means it lands in your
+terminal scrollback and in anything that captures those commands' output.
+It is also stored in plaintext in the server state file
+`~/.local/state/arkai/server-<port>.state` (mode `0600`) and, if you set
+`server.token`, in the configuration file. Do not commit the state file,
+do not share `arkai status` output, and prefer the random per-start token
+over a pinned one. The token is the only authentication; anyone who can
+reach the port and knows the token can drive your agent sessions.
+
+## Requirements
+
+The xterm.js terminal assets load from the jsDelivr CDN at
+`cdn.jsdelivr.net` when the page opens. Viewing the GUI therefore needs
+network access; there is no bundled offline fallback. If the CDN is
+unreachable the page loads without a working terminal.
+
+The server itself is otherwise standard-library only; no extra Python
+dependencies are installed for it.
+
+## Sessions and shutdown
+
+Each tile in the GUI is an `arkai agent start` process running under a
+PTY owned by the server. `arkai server stop` terminates the server's
+agent sessions: it sends SIGTERM to each session's process group, waits
+briefly, then SIGKILLs any session that has not exited. Stopping the
+server never orphans a session it started.
+
+The server writes a log to `~/.local/state/arkai/server-<port>.log`
+(mode `0600`). Stopping the server removes the pid and state files but
+leaves the log in place.
+
+## Configuration
+
+See the `server.*` keys in the
+[configuration guide](configuration.md) and the
+[full configuration reference](../arkai-full-config.yaml):
+
+- `server.enabled` (default `true`) — set `false` to refuse
+  `arkai server start`.
+- `server.port` (default `8765`) — loopback port, 1024–65535.
+- `server.token` (default `null`) — optional fixed token.
+- `server.open_browser` (default `true`) — open a browser tab on start.
+
+## Picking a project directory
+
+The "Browse…" button next to the project path field asks the server to
+open a native directory picker on the machine running the GUI server
+(`osascript` on macOS, `zenity` or `kdialog` on Linux, PowerShell
+`FolderBrowserDialog` on Windows). The selected absolute path is returned
+to the page and filled into the field. This requires the server to run in
+a GUI session; if no picker is available the page shows the error and the
+path field remains editable by hand.
+
+## What it is not
+
+The GUI is a local convenience, not a multi-user service. It has no
+account model, no TLS, and no authorization beyond the token, and it
+spawns real agent processes on your machine. Treat the machine and the
+token accordingly.

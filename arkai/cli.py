@@ -30,6 +30,7 @@ def main():
     # modules order define order of commands in the help message
     modules = [
         "status",
+        "server",
         "config",
         "tools",
         "agent",

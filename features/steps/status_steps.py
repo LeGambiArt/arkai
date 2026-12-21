@@ -8,6 +8,7 @@ from unittest.mock import patch
 from behave import when
 
 from arkai import inference as inference_module
+from arkai import server as server_module
 from arkai import status as status_module
 from arkai import utils
 from arkai import vectordb as vectordb_module
@@ -28,6 +29,9 @@ def step_run_status(context):
         vectordb_running = (
             hasattr(context, "vectordb_running_patch") and context.vectordb_running_patch
         )
+        server_running = (
+            hasattr(context, "server_running_patch") and context.server_should_be_running
+        )
 
         with ExitStack() as stack:
             # Apply patches for servers not explicitly mocked as running
@@ -43,20 +47,39 @@ def step_run_status(context):
             stack.enter_context(
                 patch.object(wtmcp_module, "_get_running_instances", return_value=[])
             )
-
-            # If vectordb is mocked as running, also mock the state file loading
-            if vectordb_running:
+            # Mock the GUI server unless a scenario says it is running
+            if not server_running:
+                stack.enter_context(
+                    patch.object(server_module, "_get_running_instances", return_value=[])
+                )
+            else:
                 stack.enter_context(
                     patch.object(
-                        utils,
-                        "load_yaml",
-                        return_value={
+                        server_module,
+                        "_get_running_instances",
+                        return_value=[context.server_port],
+                    )
+                )
+
+            # If vectordb is mocked as running, also mock the state file loading.
+            # Scope the patch to vectordb paths so the server state read is
+            # unaffected.
+            if vectordb_running:
+                real_load_yaml = utils.load_yaml
+
+                def vectordb_load_yaml(filepath, *args, **kwargs):
+                    path = str(filepath)
+                    if path.endswith("vectordb.state") or "vectordb-" in path:
+                        return {
                             "port": 8082,
                             "vendor": "qdrant",
                             "engine": "podman",
                             "databases": [],
-                        },
-                    )
+                        }
+                    return real_load_yaml(filepath, *args, **kwargs)
+
+                stack.enter_context(
+                    patch.object(utils, "load_yaml", side_effect=vectordb_load_yaml)
                 )
 
             status_module.cmd_status()

@@ -1,0 +1,182 @@
+"""Step definitions for the arkai GUI server lifecycle features."""
+
+import contextlib
+import sys
+from io import StringIO
+from unittest.mock import MagicMock, patch
+
+from behave import given, then, when
+
+from arkai import server as server_module
+from arkai import utils
+
+
+def _pid_path(context):
+    return server_module.server_pid_path(context.server_port)
+
+
+def _state_path(context):
+    return server_module.server_state_path(context.server_port)
+
+
+@given("a valid .arkai.yaml file with server enabled false")  # ty: ignore[call-non-callable]
+def step_config_server_disabled(context):
+    """Create a config with the GUI server disabled."""
+    context.config_file = ".arkai.yaml"
+    context.config_data = {
+        "agent": {"name": "opencode"},
+        "inference": {"backend": "llama-cpp", "model": "test.gguf"},
+        "server": {"enabled": False},
+    }
+
+
+@given("a valid .arkai.yaml file with server port {port:d}")  # ty: ignore[call-non-callable]
+def step_config_server_port(context, port):
+    """Create a config with an out-of-range GUI server port."""
+    context.config_file = ".arkai.yaml"
+    context.config_data = {
+        "agent": {"name": "opencode"},
+        "inference": {"backend": "llama-cpp", "model": "test.gguf"},
+        "server": {"port": port},
+    }
+
+
+@given("the server is running")  # ty: ignore[call-non-callable]
+def step_server_running(context):
+    """Mock the GUI server as running, with a state file."""
+    context.server_should_be_running = True
+    context.server_state = {
+        "port": context.server_port,
+        "pid": context.server_pid,
+        "token": context.server_token,
+        "url": f"http://127.0.0.1:{context.server_port}/?token={context.server_token}",
+        "startup_dir": "/Home/User/project",
+        "started_at": 1700000000.0,
+        "open_browser": False,
+    }
+    context.existing_files.add(_pid_path(context))
+    context.existing_files.add(_state_path(context))
+
+
+@given("the server is not running")  # ty: ignore[call-non-callable]
+def step_server_not_running(context):
+    """Mock the GUI server as not running."""
+    context.server_should_be_running = False
+    context.server_state = None
+    context.existing_files.discard(_pid_path(context))
+    context.existing_files.discard(_state_path(context))
+
+
+@then("the server pid and state files are removed")  # ty: ignore[call-non-callable]
+def step_server_files_removed(context):
+    """Check that the pid and state files were cleaned up."""
+    assert _pid_path(context) not in context.existing_files
+    assert _state_path(context) not in context.existing_files
+
+
+@when('I run "arkai server {cmd}"')  # ty: ignore[call-non-callable]
+def step_run_arkai_server(context, cmd):
+    """Run arkai server command and capture output."""
+    old_stdout = sys.stdout
+    old_stderr = sys.stderr
+    stdout_capture = StringIO()
+    stderr_capture = StringIO()
+
+    sys.stdout = stdout_capture
+    sys.stderr = stderr_capture
+    context.exit_code = 0
+
+    try:
+        parts = cmd.split()
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch("arkai.server.time.sleep"))
+            stack.enter_context(patch("arkai.server.os.chmod", return_value=None))
+            stack.enter_context(patch("arkai.server.webbrowser.open"))
+            stack.enter_context(
+                patch.object(
+                    utils,
+                    "is_process_running",
+                    side_effect=lambda pid: context.server_should_be_running,
+                )
+            )
+            stack.enter_context(patch.object(utils, "wait_for_process_stop", return_value=True))
+            stack.enter_context(patch("os.killpg"))
+            mock_popen = stack.enter_context(patch("subprocess.Popen"))
+
+            mock_proc = MagicMock()
+            mock_proc.pid = context.server_pid
+            mock_proc.poll.return_value = None
+            mock_popen.return_value = mock_proc
+
+            if parts[0] == "start":
+                port = None
+                token = None
+                no_browser = False
+
+                i = 1
+                while i < len(parts):
+                    if parts[i] == "--port" and i + 1 < len(parts):
+                        port = int(parts[i + 1])
+                        i += 2
+                    elif parts[i] == "--token" and i + 1 < len(parts):
+                        token = parts[i + 1]
+                        i += 2
+                    elif parts[i] == "--no-browser":
+                        no_browser = True
+                        i += 1
+                    else:
+                        i += 1
+
+                # First call (already-running pre-check) returns False;
+                # subsequent calls (post-start health check) return True.
+                call_count = [0]
+
+                def mock_is_running_for_start(p=None):
+                    call_count[0] += 1
+                    return call_count[0] > 1
+
+                stack.enter_context(
+                    patch.object(
+                        server_module,
+                        "is_server_running",
+                        side_effect=mock_is_running_for_start,
+                    )
+                )
+
+                server_module.cmd_server_start(port, token, no_browser)
+
+                context.server_should_be_running = True
+                actual_port = port
+                if actual_port is None:
+                    actual_port = (context.config_data or {}).get("server", {}).get("port", 8765)
+                context.server_port = actual_port
+                context.existing_files.add(_pid_path(context))
+                context.existing_files.add(_state_path(context))
+            elif parts[0] == "stop":
+                port = None
+                if "--port" in parts:
+                    port = int(parts[parts.index("--port") + 1])
+                server_module.cmd_server_stop(port)
+                context.server_should_be_running = False
+            elif parts[0] == "status":
+                port = None
+                if "--port" in parts:
+                    port = int(parts[parts.index("--port") + 1])
+                server_module.cmd_server_status(port)
+            else:
+                context.exit_code = 1
+                stderr_capture.write(f"Unknown command: {parts[0]}")
+    except SystemExit as e:
+        context.exit_code = e.code if isinstance(e.code, int) else 1
+    except Exception as e:
+        import traceback
+
+        traceback.print_exc()
+        context.exit_code = 1
+        stderr_capture.write(str(e))
+    finally:
+        sys.stdout = old_stdout
+        sys.stderr = old_stderr
+        context.stdout = stdout_capture.getvalue()
+        context.stderr = stderr_capture.getvalue()

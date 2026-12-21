@@ -32,6 +32,12 @@ DEFAULTS = {
         "path": "wtmcp",
         "config": None,
     },
+    "server": {
+        "enabled": True,
+        "port": 8765,
+        "token": None,
+        "open_browser": True,
+    },
     "sandbox": {
         "enabled": True,
         "path": "arapuca",
@@ -287,6 +293,35 @@ def validate_config(
             valid = False
         elif warn_missing_model:
             utils.warn("No model configured; will use available inference service")
+
+    # Check server config
+    server = config.get("server")
+    if server is not None and not isinstance(server, dict):
+        utils.error("server must be a mapping")
+        valid = False
+    else:
+        server_section = server or {}
+        server_enabled = server_section.get("enabled", True)
+        if not isinstance(server_enabled, bool):
+            utils.error(f"server.enabled must be a boolean, got {server_enabled!r}")
+            valid = False
+        server_open_browser = server_section.get("open_browser", True)
+        if not isinstance(server_open_browser, bool):
+            utils.error(f"server.open_browser must be a boolean, got {server_open_browser!r}")
+            valid = False
+        server_port = get_config_value(config, "server.port", 8765)
+        if not isinstance(server_port, int) or isinstance(server_port, bool):
+            utils.error(f"server.port must be an integer 1024-65535, got {server_port!r}")
+            valid = False
+        elif not (1024 <= server_port <= 65535):
+            utils.error(f"server.port must be 1024-65535, got {server_port}")
+            valid = False
+        server_token = server_section.get("token")
+        if server_token is not None and (
+            not isinstance(server_token, str) or not server_token.strip()
+        ):
+            utils.error("server.token must be a nonempty string or null")
+            valid = False
 
     # Check port ranges
     inference_port = get_config_value(config, "inference.port", 8081)

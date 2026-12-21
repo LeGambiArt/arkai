@@ -11,6 +11,7 @@ use and feature design.
 - [Running agents and sessions](guides/agents.md)
 - [Cloud providers](guides/cloud-providers.md)
 - [MCP plugins](guides/mcp.md)
+- [GUI browser session server](guides/gui.md)
 - [Sandboxing](guides/sandboxing.md)
 - [RAG](guides/rag.md)
 - [Vector database](guides/vector-database.md)

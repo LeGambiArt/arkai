@@ -47,7 +47,7 @@ packages = ["arkai"]
 version = {attr = "arkai.__version__"}
 
 [tool.setuptools.package-data]
-arkai = ["pi_vertex_anthropic.js", "pi_gemini_thought_signature.js"]
+arkai = ["pi_vertex_anthropic.js", "pi_gemini_thought_signature.js", "static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -63,6 +63,8 @@ def setup_open_mock(context):
             contents = "9997" if context.vectordb_running else None
         if re.search(r"wtmcp-\d+.pid", filepath) is not None:
             contents = "9998" if context.wtmcp_should_be_running else None
+        if re.search(r"server-\d+\.pid", filepath) is not None:
+            contents = str(context.server_pid) if context.server_should_be_running else None
         if filepath == getattr(context, "test_doc_path", None) and hasattr(
             context, "test_doc_content"
         ):
@@ -108,6 +110,7 @@ def _clean_patches(context):
         "glob_patch",
         "listdir_patch",
         "isdir_patch",
+        "server_running_patch",
     ]
     for patch_name in patches_to_clean:
         if hasattr(context, patch_name):
@@ -155,8 +158,12 @@ def before_scenario(context, scenario):
         utils.get_pid_dir(),
     }
 
-    # Mock utils.load_yaml to return context.config_data
+    # Mock utils.load_yaml to return context.config_data (or server state)
     def mock_load_yaml(filepath):
+        if re.search(r"server-\d+\.state$", str(filepath)):
+            if getattr(context, "server_state", None) is not None:
+                return context.server_state
+            raise FileNotFoundError(f"State file not found: {filepath}")
         if context.config_data is not None:
             return context.config_data
         raise FileNotFoundError(f"Config file not found: {filepath}")
@@ -164,9 +171,12 @@ def before_scenario(context, scenario):
     context.load_yaml_patch = patch.object(utils, "load_yaml", side_effect=mock_load_yaml)
     context.load_yaml_patch.start()
 
-    # Mock utils.save_yaml to store data in context.config_data
+    # Mock utils.save_yaml to store data in context.config_data (or server state)
     def mock_save_yaml(filepath, data):
-        context.config_data = data
+        if re.search(r"server-\d+\.state$", str(filepath)):
+            context.server_state = data
+        else:
+            context.config_data = data
         context.existing_files.add(str(filepath))
 
     context.save_yaml_patch = patch.object(utils, "save_yaml", side_effect=mock_save_yaml)
@@ -281,6 +291,24 @@ def before_scenario(context, scenario):
     # Initialize wtmcp state for dynamic mocking
     context.wtmcp_should_be_running = False
     context.wtmcp_port = 9998
+
+    # Initialize GUI server state for dynamic mocking
+    context.server_should_be_running = False
+    context.server_port = 9995
+    context.server_pid = 9996
+    context.server_token = "test-token-abc123"
+    context.server_state = None
+
+    # Mock server.is_server_running with side_effect to read context state
+    from arkai import server as server_module
+
+    def mock_is_server_running(port):
+        return context.server_should_be_running and port == context.server_port
+
+    context.server_running_patch = patch.object(
+        server_module, "is_server_running", side_effect=mock_is_server_running
+    )
+    context.server_running_patch.start()
 
     # Initialize vectordb state for dynamic mocking
     context.vectordb_should_be_running = False
