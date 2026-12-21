@@ -55,6 +55,20 @@ The server writes a log to `~/.local/state/arkai/server-<port>.log`
 (mode `0600`). Stopping the server removes the pid and state files but
 leaves the log in place.
 
+## Tiling and docking
+
+Tiles are arranged automatically: with no docked tiles they split the
+window evenly using a BSP layout. To pin a tile in place, drag it by its
+title bar to within about 48 px of a window edge — a translucent overlay
+previews where it will land, and releasing docks it to that edge, filling
+half the window across the edge axis (full height for left/right, full
+width for top/bottom). Multiple tiles docked to the same edge share that
+strip evenly, while the remaining undocked tiles auto-tile the leftover
+area. Releasing a drag away from any edge returns the tile to the
+automatic layout; dock state is kept in memory only and is lost on page
+reload. For example, docking one tile to the left edge leaves the other
+tiles tiling the right half.
+
 ## Configuration
 
 See the `server.*` keys in the

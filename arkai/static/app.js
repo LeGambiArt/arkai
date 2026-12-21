@@ -19,6 +19,7 @@ const newBtn = document.getElementById('new-session-btn');
 const tileTemplate = document.getElementById('tile-template');
 
 const sessions = new Map(); // id -> {tile, term, fitAddon, eventSource, status}
+const dockState = new Map(); // sessionId -> 'left' | 'right' | 'top' | 'bottom'; insertion order = dock order per edge
 let activeId = null;
 function setActive(id) {
   if (activeId === id) return;
@@ -37,6 +38,124 @@ function tileIdFromEvent(e) {
     const id = tileIdFromEvent(e);
     if (id) setActive(id);
   }, true);
+});
+
+/* ---------- drag to dock ---------- */
+
+let drag = null; // { id, tile, pointerId, startX, startY, active, candidate }
+let ghostEl = null;
+let previewEl = null;
+
+function ensureDragElements() {
+  if (!ghostEl) {
+    ghostEl = document.createElement('div');
+    ghostEl.className = 'drag-ghost';
+    ghostEl.hidden = true;
+    tilesEl.appendChild(ghostEl);
+  }
+  if (!previewEl) {
+    previewEl = document.createElement('div');
+    previewEl.className = 'dock-preview';
+    previewEl.hidden = true;
+    tilesEl.appendChild(previewEl);
+  }
+}
+
+// Edge candidate for pointer position p vs the #tiles bounding rect.
+function edgeCandidate(px, py) {
+  const r = tilesEl.getBoundingClientRect();
+  const dists = { left: px - r.left, right: r.right - px, top: py - r.top, bottom: r.bottom - py };
+  let best = null, bestDist = Infinity;
+  for (const edge of ['left', 'right', 'top', 'bottom']) {
+    if (dists[edge] < bestDist) { bestDist = dists[edge]; best = edge; }
+  }
+  return bestDist <= EDGE_ZONE ? best : null;
+}
+
+// Rect the dragged tile would occupy if docked to `candidate`, in #tiles-local coords.
+function trialDockRect(id, candidate) {
+  const trials = [...tilesEl.querySelectorAll('.tile')];
+  const trialDocks = new Map(dockState);
+  trialDocks.delete(id);
+  trialDocks.set(id, candidate);
+  const map = computeAssignments(trials, trialDocks);
+  for (const [tile, r] of map) {
+    if (tile.dataset.sessionId === id) {
+      return { x: r.x + GAP / 2, y: r.y + GAP / 2, w: Math.max(0, r.w - GAP), h: Math.max(0, r.h - GAP) };
+    }
+  }
+  return null;
+}
+
+function endDrag(commit) {
+  if (!drag) return;
+  const { id, active, candidate } = drag;
+  if (active) {
+    if (commit) {
+      dockState.delete(id);
+      if (candidate) dockState.set(id, candidate); // re-insert so a re-dock goes last in dock order
+    }
+    if (ghostEl) ghostEl.hidden = true;
+    if (previewEl) previewEl.hidden = true;
+    document.body.classList.remove('is-dragging');
+    updateGrid();
+  }
+  drag = null;
+}
+
+tilesEl.addEventListener('pointerdown', (e) => {
+  if (!e.isPrimary || e.button !== 0) return;
+  if (drag) endDrag(false); // recover from a lost pointerup (released outside the window)
+  const bar = e.target.closest ? e.target.closest('.tile-bar') : null;
+  if (!bar) return;
+  if (e.target.closest('button')) return; // close button etc. stay clickable
+  const tile = bar.closest('.tile');
+  if (!tile) return;
+  drag = { id: tile.dataset.sessionId, tile, pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, active: false, candidate: null };
+});
+
+window.addEventListener('pointermove', (e) => {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  if (!drag.active) {
+    const dx = e.clientX - drag.startX, dy = e.clientY - drag.startY;
+    if (Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
+    drag.active = true;
+    document.body.classList.add('is-dragging');
+    ensureDragElements();
+    ghostEl.textContent = drag.tile.querySelector('.tile-title').textContent;
+    ghostEl.hidden = false;
+  }
+  const tilesRect = tilesEl.getBoundingClientRect();
+  ghostEl.style.left = `${e.clientX - tilesRect.left}px`;
+  ghostEl.style.top = `${e.clientY - tilesRect.top}px`;
+  const candidate = edgeCandidate(e.clientX, e.clientY);
+  drag.candidate = candidate;
+  if (candidate) {
+    const r = trialDockRect(drag.id, candidate);
+    if (r) {
+      previewEl.style.left = `${r.x}px`;
+      previewEl.style.top = `${r.y}px`;
+      previewEl.style.width = `${r.w}px`;
+      previewEl.style.height = `${r.h}px`;
+      previewEl.hidden = false;
+    }
+  } else {
+    previewEl.hidden = true;
+  }
+});
+
+window.addEventListener('pointerup', (e) => {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  endDrag(true);
+});
+
+window.addEventListener('pointercancel', (e) => {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  endDrag(false);
+});
+
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && drag) endDrag(false);
 });
 
 function api(path) {
@@ -58,25 +177,22 @@ function setConn(ok) {
 }
 
 const GAP = 8; // matches #tiles padding/gap feel; each tile is positioned within padding
+const EDGE_ZONE = 48; // px from container edge that arms an edge candidate
+const DRAG_THRESHOLD = 5; // px before a press becomes a drag
 
-// Squarified binary-space-partition: always tile the container exactly,
-// splitting the rectangle of the tile with the best aspect ratio (lowest waste).
-function layoutBSP() {
-  const tiles = [...tilesEl.children];
+// Squarified binary-space-partition inside `rect`: split the rectangle of the
+// tile with the best aspect ratio (lowest waste) until each rect holds one tile.
+// Assigns cells to `tiles` (DOM order) and writes them into `assign`.
+function bspRect(tiles, rect, assign) {
   const n = tiles.length;
   if (n === 0) return;
-  const rect = { x: 0, y: 0, w: tilesEl.clientWidth, h: tilesEl.clientHeight };
-  const pad = GAP;
-  // usable inner area (tiles positioned within padding)
-  const W = Math.max(0, rect.w - pad * 2);
-  const H = Math.max(0, rect.h - pad * 2);
   if (n === 1) {
-    place(tiles[0], pad, pad, W, H);
+    assign.set(tiles[0], { x: rect.x, y: rect.y, w: rect.w, h: rect.h });
     return;
   }
   // Start with one rectangle, then repeatedly split the rectangle
   // with the largest area in half along its longer axis until each rect holds one tile.
-  let rects = [{ x: pad, y: pad, w: W, h: H }];
+  let rects = [{ x: rect.x, y: rect.y, w: rect.w, h: rect.h }];
   while (rects.length < n) {
     // pick largest-area rect to split
     let idx = 0, best = -1;
@@ -98,7 +214,75 @@ function layoutBSP() {
   // Keep tile DOM (creation) order; sort rects row-major so tiles appear in order
   rects.sort((a, b) => (a.y - b.y) || (a.x - b.x));
   for (let i = 0; i < n; i++) {
-    place(tiles[i], rects[i].x + GAP / 2, rects[i].y + GAP / 2, Math.max(0, rects[i].w - GAP), Math.max(0, rects[i].h - GAP));
+    assign.set(tiles[i], rects[i]);
+  }
+}
+
+// Compute the outer cell rect for every tile given the dock map.
+// Docked tiles occupy their edge strip (half the usable area across the edge
+// axis); undocked tiles BSP-tile the remainder. Returns Map(tile -> {x, y, w, h}).
+function computeAssignments(tiles, docks) {
+  const assign = new Map();
+  const u = {
+    x: GAP,
+    y: GAP,
+    w: Math.max(0, tilesEl.clientWidth - 2 * GAP),
+    h: Math.max(0, tilesEl.clientHeight - 2 * GAP),
+  };
+  const left = [], right = [], top = [], bottom = [], undocked = [];
+  for (const tile of tiles) {
+    const edge = docks.get(tile.dataset.sessionId);
+    if (edge === 'left') left.push(tile);
+    else if (edge === 'right') right.push(tile);
+    else if (edge === 'top') top.push(tile);
+    else if (edge === 'bottom') bottom.push(tile);
+    else undocked.push(tile);
+  }
+  const needBand = undocked.length > 0 || left.length > 0 || right.length > 0;
+  const needCenter = undocked.length > 0;
+  // Top/bottom strips span the full usable width.
+  let topH = top.length ? u.h / 2 : 0;
+  let bottomH = bottom.length ? u.h / 2 : 0;
+  if (top.length && bottom.length && needBand) {
+    topH = bottomH = Math.max(0, (u.h - Math.min(160, u.h * 0.25)) / 2);
+  }
+  const bandY = u.y + topH;
+  const bandH = Math.max(0, u.h - topH - bottomH);
+  // Left/right strips live inside the band, resolving corners.
+  let leftW = left.length ? u.w / 2 : 0;
+  let rightW = right.length ? u.w / 2 : 0;
+  if (left.length && right.length && needCenter) {
+    leftW = rightW = Math.max(0, (u.w - Math.min(200, u.w * 0.25)) / 2);
+  }
+  const rightX = u.x + u.w - rightW;
+  // Split each strip evenly along its stack axis; gaps come from placement insets.
+  if (top.length) {
+    const cellW = u.w / top.length;
+    top.forEach((tile, i) => assign.set(tile, { x: u.x + i * cellW, y: u.y, w: cellW, h: topH }));
+  }
+  if (bottom.length) {
+    const cellW = u.w / bottom.length;
+    bottom.forEach((tile, i) => assign.set(tile, { x: u.x + i * cellW, y: u.y + u.h - bottomH, w: cellW, h: bottomH }));
+  }
+  if (left.length) {
+    const cellH = bandH / left.length;
+    left.forEach((tile, i) => assign.set(tile, { x: u.x, y: bandY + i * cellH, w: leftW, h: cellH }));
+  }
+  if (right.length) {
+    const cellH = bandH / right.length;
+    right.forEach((tile, i) => assign.set(tile, { x: rightX, y: bandY + i * cellH, w: rightW, h: cellH }));
+  }
+  // Remainder for the BSP layout of undocked tiles.
+  const remainder = { x: u.x + leftW, y: bandY, w: Math.max(0, u.w - leftW - rightW), h: bandH };
+  if (undocked.length) bspRect(undocked, remainder, assign);
+  return assign;
+}
+
+function layout() {
+  const tiles = [...tilesEl.querySelectorAll('.tile')];
+  const map = computeAssignments(tiles, dockState);
+  for (const [tile, r] of map) {
+    place(tile, r.x + GAP / 2, r.y + GAP / 2, Math.max(0, r.w - GAP), Math.max(0, r.h - GAP));
   }
 }
 
@@ -110,10 +294,10 @@ function place(tile, x, y, w, h) {
 }
 
 function updateGrid() {
-  layoutBSP();
+  layout();
 }
 
-window.addEventListener('resize', () => layoutBSP());
+window.addEventListener('resize', () => layout());
 
 /* ---------- health / connection indicator ---------- */
 
@@ -258,6 +442,7 @@ function disposeTile(entry) {
   if (entry.resizeObserver) entry.resizeObserver.disconnect();
   if (entry.windowResize) window.removeEventListener('resize', entry.windowResize);
   if (entry.eventSource) entry.eventSource.close();
+  dockState.delete(entry.tile.dataset.sessionId);
   sessions.delete(entry.tile.dataset.sessionId);
   entry.tile.remove();
   if (activeId === entry.tile.dataset.sessionId) {
