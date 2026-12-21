@@ -1,0 +1,57 @@
+Feature: Arkai GUI Server Lifecycle
+  Scenario: Start server succeeds
+    Given a valid .arkai.yaml file
+    And the server is not running
+    When I run "arkai server start --no-browser"
+    Then the exit code is 0
+    And the output contains "Arkai GUI: http://127.0.0.1:8765/?token="
+
+  Scenario: Start server when server.enabled is false fails
+    Given a valid .arkai.yaml file with server enabled false
+    And the server is not running
+    When I run "arkai server start --no-browser"
+    Then the exit code is 1
+    And the error contains "server.enabled"
+
+  Scenario: Start server with out-of-range port fails
+    Given a valid .arkai.yaml file
+    And the server is not running
+    When I run "arkai server start --port 1"
+    Then the exit code is 1
+    And the error contains "server.port"
+
+  Scenario: Validate configuration with bad server.port fails
+    Given a valid .arkai.yaml file with server port 1
+    When I run "arkai config validate"
+    Then the exit code is 2
+    And the error contains "server.port"
+
+  Scenario: Stop server when not running
+    Given a valid .arkai.yaml file
+    And the server is not running
+    When I run "arkai server stop"
+    Then the exit code is 0
+    And the output contains "not running"
+
+  Scenario: Stop running server
+    Given a valid .arkai.yaml file
+    And the server is running
+    When I run "arkai server stop"
+    Then the exit code is 0
+    And the output contains "stopped"
+    And the server pid and state files are removed
+
+  Scenario: Status of running server
+    Given a valid .arkai.yaml file
+    And the server is running
+    When I run "arkai server status"
+    Then the exit code is 0
+    And the output contains "Server: running"
+    And the output contains "test-token-abc123"
+
+  Scenario: Status of stopped server
+    Given a valid .arkai.yaml file
+    And the server is not running
+    When I run "arkai server status"
+    Then the exit code is 0
+    And the output contains "Server: stopped"

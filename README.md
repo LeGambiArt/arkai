@@ -90,6 +90,9 @@ arkai config edit --global
 arkai config edit --project
 ```
 
+Arkai also ships an optional local web GUI for sessions; see the
+[GUI guide](docs/guides/gui.md) (`arkai server start`).
+
 ## Documentation
 
 - [User guides](docs/guides) — configuration, models, agents, sandboxing,
