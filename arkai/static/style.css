@@ -47,7 +47,22 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .tile-bar {
   display: flex; align-items: center; gap: 8px; padding: 6px 10px;
   background: var(--surface-2); border-bottom: 1px solid var(--border); font-size: 12px;
+  cursor: grab; user-select: none; touch-action: none;
 }
+.dock-preview {
+  position: absolute; z-index: 5; pointer-events: none;
+  background: rgba(106, 163, 255, 0.22); border: 1px solid var(--accent); border-radius: 8px;
+  box-shadow: inset 0 0 0 1px rgba(106,163,255,0.35);
+}
+.drag-ghost {
+  position: absolute; z-index: 10; pointer-events: none; width: 180px; height: 110px;
+  display: flex; align-items: center; justify-content: center;
+  transform: translate(-50%, -50%);
+  background: rgba(106, 163, 255, 0.35); border: 1.5px solid var(--accent); border-radius: 8px;
+  color: var(--text); font-size: 12px; padding: 8px; overflow: hidden; text-align: center;
+}
+body.is-dragging, body.is-dragging * { user-select: none !important; cursor: grabbing !important; }
+.dock-preview[hidden], .drag-ghost[hidden] { display: none; }
 .tile-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .tile-agent { font-size: 11px; }
 .tile-close { padding: 2px 10px; font-size: 11px; }
