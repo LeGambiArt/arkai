@@ -35,6 +35,10 @@ reach the port and knows the token can drive your agent sessions.
 Pinned tokens must match `[A-Za-z0-9._~-]+`; other values are rejected by
 `arkai server start` and `arkai config validate`.
 
+## Cloud credentials
+
+Each session tile is an `arkai agent start` process, so without help every new session would re-resolve keychain-backed cloud provider credentials and could prompt for the keychain password again. The GUI server can resolve keychain credentials once per server run and pass them to session children in memory only; it never writes them to disk. The new-session dialog shows a credentials status line with "Unlock cloud credentials" (reads the keychain for the project currently typed in the dialog and caches the results) and "Forget cached credentials" (drops every cached key server-wide) buttons. Set `server.cache_credentials: false` to disable caching: the server then neither injects nor reads cached credentials for session starts, and the dialog buttons are disabled — set it to `true` (default) to re-enable. A project's `.arkai.yaml` that overrides the provider's `api_key` keychain item with a different `service`/`account` triggers exactly one fresh read; a project pointing at the same item is served from the cache; a project switching to `source: environment` or removing `api_key` triggers no keychain access at all. Cached entries survive config edits for the server process lifetime, so a re-`keyring set` after unlock is invisible to the server until you forget or restart it.
+
 ## Requirements
 
 The xterm.js terminal assets load from the jsDelivr CDN at

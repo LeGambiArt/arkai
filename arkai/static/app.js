@@ -15,6 +15,10 @@ const configBox = document.getElementById('ns-config');
 const startBtn = document.getElementById('ns-start');
 const cancelBtn = document.getElementById('ns-cancel');
 const browseBtn = document.getElementById('ns-browse');
+const credBox = document.getElementById('ns-credentials');
+const credText = document.getElementById('ns-credentials-text');
+const unlockBtn = document.getElementById('ns-unlock');
+const forgetBtn = document.getElementById('ns-forget');
 const newBtn = document.getElementById('new-session-btn');
 const tileTemplate = document.getElementById('tile-template');
 
@@ -408,6 +412,7 @@ function resetDialog() {
   agentSelect.disabled = true;
   configBox.textContent = 'Enter a project path to detect configuration.';
   configBox.classList.remove('error');
+  credBox.hidden = true;
   configOk = false;
   startBtn.disabled = true;
 }
@@ -415,6 +420,7 @@ function resetDialog() {
 function showConfigError(msg) {
   configBox.textContent = msg;
   configBox.classList.add('error');
+  credBox.hidden = true;
   agentSelect.innerHTML = '';
   agentSelect.disabled = true;
   configOk = false;
@@ -438,6 +444,7 @@ async function loadConfig() {
       `agent.mode: ${body.agent_mode}\n` +
       `sandbox: ${body.sandbox_enabled ? 'enabled' : 'disabled'}\n` +
       `wtmcp: ${body.wtmcp_enabled ? 'enabled' : 'disabled'}`;
+    renderCredentials(body.cloud_credentials);
     agentSelect.innerHTML = '';
     for (const agent of body.valid_agents) {
       const opt = document.createElement('option');
@@ -454,6 +461,74 @@ async function loadConfig() {
     showConfigError(`config lookup failed: ${err}`);
   }
 }
+
+function renderCredentials(cred) {
+  if (!cred) { credBox.hidden = true; return; }
+  const providers = Array.isArray(cred.providers) ? cred.providers : [];
+  if (providers.length === 0 && !cred.error) { credBox.hidden = true; return; }
+  credBox.hidden = false;
+  const keychainProviders = providers.filter((p) => p.source === 'keychain');
+  const cachedKeychain = keychainProviders.filter((p) => p.cached).length;
+  const uncachedKeychain = keychainProviders.length - cachedKeychain;
+  if (cred.cache_enabled === false) {
+    credText.textContent = 'Credential caching disabled (server.cache_credentials: false)';
+    unlockBtn.disabled = true;
+    forgetBtn.disabled = true;
+    return;
+  }
+  if (cred.error) {
+    credText.textContent = `Cloud config error: ${cred.error}`;
+    unlockBtn.disabled = true;
+    forgetBtn.disabled = (cred.cached_count || 0) === 0;
+    return;
+  }
+  credText.textContent = `Cloud credentials: ${cachedKeychain} of ${keychainProviders.length} providers cached`;
+  unlockBtn.disabled = uncachedKeychain === 0;
+  forgetBtn.disabled = (cred.cached_count || 0) === 0;
+}
+
+unlockBtn.addEventListener('click', async () => {
+  unlockBtn.disabled = true;
+  try {
+    const { res, body } = await fetchJSON('/api/credentials/unlock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project: projectInput.value.trim() }),
+    });
+    if (!res.ok) {
+      showToast((body && body.error) || `unlock failed (${res.status})`);
+      return;
+    }
+    if (body && Array.isArray(body.failed) && body.failed.length > 0) {
+      const first = body.failed[0];
+      showToast(`Unlock failed for ${first.provider_id}: ${first.message}`);
+      return;
+    }
+    const unlocked = (body && body.unlocked) || [];
+    const already = (body && body.already_cached) || [];
+    showToast(`Unlocked: ${unlocked.length ? unlocked.join(', ') : 'none missing'}; already cached: ${already.length ? already.join(', ') : 'none'}`);
+  } catch (err) {
+    showToast(`unlock failed: ${err}`);
+  } finally {
+    loadConfig();
+  }
+});
+
+forgetBtn.addEventListener('click', async () => {
+  forgetBtn.disabled = true;
+  try {
+    const { res, body } = await fetchJSON('/api/credentials/forget', { method: 'POST' });
+    if (!res.ok) {
+      showToast((body && body.error) || `forget failed (${res.status})`);
+      return;
+    }
+    showToast(`Forgot ${(body && body.cleared) || 0} cached credential(s)`);
+  } catch (err) {
+    showToast(`forget failed: ${err}`);
+  } finally {
+    loadConfig();
+  }
+});
 
 browseBtn.addEventListener('click', async () => {
   browseBtn.disabled = true;

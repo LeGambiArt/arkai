@@ -159,3 +159,116 @@ def test_warp_pointer_oserror_becomes_runtimeerror(monkeypatch):
 
     with pytest.raises(RuntimeError, match="boom"):
         server.warp_mouse_pointer(100, 100, 1.0)
+
+
+def test_session_credential_bindings_empty_without_cloud(tmp_path, monkeypatch):
+    monkeypatch.setattr(server.arkai_config, "load_config", lambda project_dir: {})
+
+    assert server._session_credential_bindings(str(tmp_path)) == {}
+
+
+def test_session_credential_bindings_disabled_by_config(tmp_path, monkeypatch):
+    cfg = {
+        "server": {"cache_credentials": False},
+        "agent": {
+            "cloud": {
+                "custom": {
+                    "base_url": "https://gateway.example/v1",
+                    "default_provider": "gw",
+                    "providers": {
+                        "gw": {
+                            "default_model": "org/model",
+                            "api_key": {
+                                "source": "keychain",
+                                "service": "arkai/cloud",
+                                "account": "gateway",
+                            },
+                        }
+                    },
+                }
+            }
+        },
+    }
+    monkeypatch.setattr(server.arkai_config, "load_config", lambda project_dir: cfg)
+
+    def fail_ensure(custom):
+        raise AssertionError("ensure_bindings must not be called when caching is disabled")
+
+    monkeypatch.setattr(server._CREDENTIAL_CACHE, "ensure_bindings", fail_ensure)
+
+    assert server._session_credential_bindings(str(tmp_path)) == {}
+
+
+def test_session_credential_bindings_injects_bindings(tmp_path, monkeypatch):
+    cfg = {
+        "agent": {
+            "cloud": {
+                "custom": {
+                    "base_url": "https://gateway.example/v1",
+                    "default_provider": "gw",
+                    "providers": {
+                        "gw": {
+                            "default_model": "org/model",
+                            "api_key": {
+                                "source": "keychain",
+                                "service": "arkai/cloud",
+                                "account": "gateway",
+                            },
+                        }
+                    },
+                }
+            }
+        },
+    }
+    monkeypatch.setattr(server.arkai_config, "load_config", lambda project_dir: cfg)
+    monkeypatch.setattr(
+        server._CREDENTIAL_CACHE,
+        "ensure_bindings",
+        lambda custom: {"ARKAI_CUSTOM_API_KEY_GW_DEADBEEF": "k"},
+    )
+
+    assert server._session_credential_bindings(str(tmp_path)) == {
+        "ARKAI_CUSTOM_API_KEY_GW_DEADBEEF": "k"
+    }
+
+
+def test_session_credential_bindings_normalization_errors_raise_runtime_error(
+    tmp_path, monkeypatch
+):
+    cfg = {"agent": {"cloud": {"custom": {"providers": {}}}}}
+    monkeypatch.setattr(server.arkai_config, "load_config", lambda project_dir: cfg)
+
+    with pytest.raises(RuntimeError):
+        server._session_credential_bindings(str(tmp_path))
+
+
+def test_config_summary_adds_cloud_credentials_without_secrets(tmp_path, monkeypatch):
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / ".arkai.yaml").write_text(
+        "agent:\n"
+        "  cloud:\n"
+        "    custom:\n"
+        "      base_url: https://gateway.example/v1\n"
+        "      default_provider: gw\n"
+        "      providers:\n"
+        "        gw:\n"
+        "          default_model: org/model\n"
+        "          api_key:\n"
+        "            source: environment\n"
+        "            name: TEAM_GATEWAY_KEY\n"
+    )
+
+    config_home = tmp_path / "config-home"
+    config_home.mkdir()
+    monkeypatch.setattr(server.arkai_config.utils, "get_config_home", lambda: str(config_home))
+
+    summary = server.config_summary(str(project))
+
+    assert "cloud_credentials" in summary
+    cloud_credentials = summary["cloud_credentials"]
+    assert cloud_credentials["cache_enabled"] is True
+    assert cloud_credentials["providers"] == [
+        {"provider_id": "gw", "source": "environment", "cached": False}
+    ]
+    assert "key" not in cloud_credentials["providers"][0]
