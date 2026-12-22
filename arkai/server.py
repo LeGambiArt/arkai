@@ -13,8 +13,10 @@ launches it) or manage it with `arkai server start|stop|status`.
 import argparse
 import codecs
 import collections
+import ctypes
 import fcntl
 import json
+import math
 import os
 import re
 import secrets
@@ -446,6 +448,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_create()
         if path == "/api/pick-directory":
             return self._handle_pick_directory()
+        if path == "/api/mouse/warp":
+            return self._handle_mouse_warp()
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "sessions":
             session_id, action = parts[2], parts[3]
             if action == "input":
@@ -482,6 +486,20 @@ class Handler(BaseHTTPRequestHandler):
         if path is None:
             return self._json(200, {"cancelled": True})
         return self._json(200, {"path": path})
+
+    def _handle_mouse_warp(self):
+        body = self._read_body()
+        if body is None:
+            return self._json(413, {"error": "body too large"})
+        try:
+            payload = json.loads(body or b"{}")
+            dx, dy, scale = payload["dx"], payload["dy"], payload.get("scale", 1.0)
+            warp_mouse_pointer(dx, dy, scale)
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+            return self._json(400, {"error": str(exc)})
+        except RuntimeError as exc:
+            return self._json(503, {"error": str(exc)})
+        return self._empty(204)
 
     def _handle_create(self):
         body = self._read_body()
@@ -931,6 +949,205 @@ def pick_directory() -> str | None:
     if not os.path.isdir(path):
         raise RuntimeError(f"selected path is not a directory: {path}")
     return path
+
+
+class _CGPoint(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+
+class _POINT(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+
+_CORE_GRAPHICS = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
+_CORE_FOUNDATION = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+
+
+def _darwin_cg():
+    cg = ctypes.CDLL(_CORE_GRAPHICS)
+    cg.CGWarpMouseCursorPosition.restype = ctypes.c_int32
+    cg.CGWarpMouseCursorPosition.argtypes = [_CGPoint]
+    cg.CGAssociateMouseAndMouseCursorPosition.restype = ctypes.c_int32
+    cg.CGAssociateMouseAndMouseCursorPosition.argtypes = [ctypes.c_int32]
+    cg.CGEventCreate.restype = ctypes.c_void_p
+    cg.CGEventCreate.argtypes = [ctypes.c_void_p]
+    cg.CGEventGetLocation.restype = _CGPoint
+    cg.CGEventGetLocation.argtypes = [ctypes.c_void_p]
+    return cg
+
+
+def _darwin_cf():
+    cf = ctypes.CDLL(_CORE_FOUNDATION)
+    cf.CFRelease.restype = None
+    cf.CFRelease.argtypes = [ctypes.c_void_p]
+    return cf
+
+
+def _linux_x11():
+    x11 = ctypes.CDLL("libX11.so.6")
+    x11.XOpenDisplay.restype = ctypes.c_void_p
+    x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    x11.XDefaultScreen.restype = ctypes.c_int
+    x11.XDefaultScreen.argtypes = [ctypes.c_void_p]
+    x11.XRootWindow.restype = ctypes.c_ulong
+    x11.XRootWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    x11.XWarpPointer.restype = ctypes.c_int
+    x11.XWarpPointer.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_ulong,
+        ctypes.c_ulong,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_uint,
+        ctypes.c_uint,
+        ctypes.c_int,
+        ctypes.c_int,
+    ]
+    x11.XQueryPointer.restype = ctypes.c_int
+    x11.XQueryPointer.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_ulong,
+        ctypes.POINTER(ctypes.c_ulong),
+        ctypes.POINTER(ctypes.c_ulong),
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_uint),
+    ]
+    x11.XFlush.restype = ctypes.c_int
+    x11.XFlush.argtypes = [ctypes.c_void_p]
+    x11.XCloseDisplay.restype = ctypes.c_int
+    x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+    return x11
+
+
+def _pointer_position() -> tuple[float, float]:
+    """Return the current OS pointer position in global screen coordinates. Raises RuntimeError."""
+    try:
+        if sys.platform == "darwin":
+            cg = _darwin_cg()
+            cf = _darwin_cf()
+            ev = cg.CGEventCreate(None)
+            if not ev:
+                raise RuntimeError("CGEventCreate failed")
+            try:
+                loc = cg.CGEventGetLocation(ev)
+                return (loc.x, loc.y)
+            finally:
+                cf.CFRelease(ev)
+        if sys.platform == "win32":
+            user32 = ctypes.windll.user32
+            user32.GetCursorPos.restype = ctypes.c_int
+            user32.GetCursorPos.argtypes = [ctypes.POINTER(_POINT)]
+            pt = _POINT()
+            if user32.GetCursorPos(ctypes.byref(pt)) == 0:
+                raise RuntimeError("GetCursorPos failed")
+            return (float(pt.x), float(pt.y))
+        if sys.platform.startswith("linux"):
+            x11 = _linux_x11()
+            dpy = x11.XOpenDisplay(None)
+            if not dpy:
+                raise RuntimeError("no X11 display")
+            try:
+                root = x11.XRootWindow(dpy, x11.XDefaultScreen(dpy))
+                root_ret = ctypes.c_ulong(0)
+                child_ret = ctypes.c_ulong(0)
+                root_x, root_y = ctypes.c_int(0), ctypes.c_int(0)
+                win_x, win_y = ctypes.c_int(0), ctypes.c_int(0)
+                mask = ctypes.c_uint(0)
+                ok = x11.XQueryPointer(
+                    dpy,
+                    root,
+                    ctypes.byref(root_ret),
+                    ctypes.byref(child_ret),
+                    ctypes.byref(root_x),
+                    ctypes.byref(root_y),
+                    ctypes.byref(win_x),
+                    ctypes.byref(win_y),
+                    ctypes.byref(mask),
+                )
+                if not ok:
+                    raise RuntimeError("XQueryPointer failed (not on an X11 root window)")
+                return (float(root_x.value), float(root_y.value))
+            finally:
+                x11.XCloseDisplay(dpy)
+        raise RuntimeError(f"unsupported platform: {sys.platform}")
+    except OSError as exc:
+        raise RuntimeError(str(exc)) from exc
+
+
+def _warp_pointer(x: float, y: float) -> None:
+    """Move the OS pointer to absolute screen coordinates (x, y). Raises RuntimeError."""
+    try:
+        if sys.platform == "darwin":
+            cg = _darwin_cg()
+            if cg.CGWarpMouseCursorPosition(_CGPoint(x, y)) != 0:
+                raise RuntimeError("CGWarpMouseCursorPosition failed")
+            if cg.CGAssociateMouseAndMouseCursorPosition(ctypes.c_int32(1)) != 0:
+                raise RuntimeError("CGAssociateMouseAndMouseCursorPosition failed")
+            return
+        if sys.platform == "win32":
+            user32 = ctypes.windll.user32
+            if user32.SetCursorPos(int(x), int(y)) == 0:
+                raise RuntimeError("SetCursorPos failed")
+            return
+        if sys.platform.startswith("linux"):
+            x11 = _linux_x11()
+            dpy = x11.XOpenDisplay(None)
+            if not dpy:
+                raise RuntimeError("no X11 display")
+            try:
+                screen = x11.XDefaultScreen(dpy)
+                root = x11.XRootWindow(dpy, screen)
+                x11.XWarpPointer(dpy, 0, root, 0, 0, 0, 0, int(x), int(y))
+                x11.XFlush(dpy)
+            finally:
+                x11.XCloseDisplay(dpy)
+            return
+        raise RuntimeError(f"unsupported platform: {sys.platform}")
+    except OSError as exc:
+        raise RuntimeError(str(exc)) from exc
+
+
+_MAX_DELTA = 20000.0
+
+
+def _finite_number(label: str, value: object) -> float:
+    if isinstance(value, bool):
+        raise ValueError(f"{label} must be a number, not a boolean")
+    if not isinstance(value, (int, float, str)):
+        raise ValueError(f"{label} must be a number, got {type(value).__name__}")
+    try:
+        number = float(value)
+    except ValueError as exc:
+        raise ValueError(f"{label} must be a number: {exc}") from exc
+    if not math.isfinite(number):
+        raise ValueError(f"{label} must be finite")
+    return number
+
+
+def warp_mouse_pointer(dx: object, dy: object, scale: object = 1.0) -> None:
+    """Warp the pointer by a delta in CSS pixels, relative to its current position.
+
+    `dx`/`dy` are plain CSS-pixel offsets, so they apply identically on every
+    platform (win32 multiplies by `scale`, as its API wants device pixels).
+    Translation is platform- and browser-convention-free. Raises ValueError for
+    bad input, RuntimeError if the current position cannot be read or the warp fails.
+    """
+    fdx = _finite_number("dx", dx)
+    fdy = _finite_number("dy", dy)
+    fscale = _finite_number("scale", scale)
+    if abs(fdx) > _MAX_DELTA or abs(fdy) > _MAX_DELTA:
+        raise ValueError("dx and dy must be within ±20000")
+    if not 0.25 <= fscale <= 8.0:
+        raise ValueError("scale must be between 0.25 and 8.0")
+    cur_x, cur_y = _pointer_position()
+    if sys.platform == "win32":
+        target = (round(cur_x + fdx * fscale), round(cur_y + fdy * fscale))
+    else:
+        target = (cur_x + fdx, cur_y + fdy)
+    _warp_pointer(target[0], target[1])
 
 
 def format_running(port: int) -> str:

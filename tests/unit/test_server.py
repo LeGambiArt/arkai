@@ -69,3 +69,76 @@ def test_validate_config_rejects_bad_server_port():
 
     cfg = {"server": {"port": 1}}
     assert arkai_config.validate_config(cfg, require_model=False) is False
+
+
+def test_warp_mouse_pointer_darwin_ignores_scale(monkeypatch):
+    captured = []
+    monkeypatch.setattr(server.sys, "platform", "darwin")
+    monkeypatch.setattr(server, "_pointer_position", lambda: (100.0, 200.0))
+    monkeypatch.setattr(server, "_warp_pointer", lambda x, y: captured.append((x, y)))
+
+    server.warp_mouse_pointer(60.2, 40.3, 2.0)
+
+    assert captured == [(160.2, 240.3)]
+
+
+def test_warp_mouse_pointer_win32_scales_by_device_ratio(monkeypatch):
+    captured = []
+    monkeypatch.setattr(server.sys, "platform", "win32")
+    monkeypatch.setattr(server, "_pointer_position", lambda: (100.0, 200.0))
+    monkeypatch.setattr(server, "_warp_pointer", lambda x, y: captured.append((x, y)))
+
+    server.warp_mouse_pointer(60.2, 40.3, 2.0)
+
+    assert captured == [(220, 281)]
+
+
+def test_warp_mouse_pointer_rejects_bad_input(monkeypatch):
+    import math
+
+    monkeypatch.setattr(server.sys, "platform", "darwin")
+    monkeypatch.setattr(server, "_pointer_position", lambda: (0.0, 0.0))
+    monkeypatch.setattr(server, "_warp_pointer", lambda x, y: None)
+
+    for bad in (
+        (math.nan, 10, 1.0),
+        (10, math.inf, 1.0),
+        (30000, 10, 1.0),
+        (10, -30000, 1.0),
+        (10, 10, 0),
+        (10, 10, 9),
+        (10, 10, math.inf),
+        (True, 10, 1.0),
+    ):
+        with pytest.raises(ValueError):
+            server.warp_mouse_pointer(*bad)
+
+    # Negative-but-finite deltas are allowed.
+    server.warp_mouse_pointer(-1200.0, -800.0, 1.0)
+
+
+def test_warp_mouse_pointer_string_dx_raises_valueerror(monkeypatch):
+    monkeypatch.setattr(server.sys, "platform", "darwin")
+    monkeypatch.setattr(server, "_pointer_position", lambda: (0.0, 0.0))
+    monkeypatch.setattr(server, "_warp_pointer", lambda x, y: None)
+
+    with pytest.raises(ValueError):
+        server.warp_mouse_pointer("not-a-number", 20, 1)
+
+
+def test_warp_pointer_unsupported_platform_raises(monkeypatch):
+    monkeypatch.setattr(server.sys, "platform", "plan9")
+
+    with pytest.raises(RuntimeError, match="unsupported platform"):
+        server.warp_mouse_pointer(100, 100, 1.0)
+
+
+def test_warp_pointer_oserror_becomes_runtimeerror(monkeypatch):
+    def fake_cg():
+        raise OSError("boom")
+
+    monkeypatch.setattr(server.sys, "platform", "darwin")
+    monkeypatch.setattr(server, "_darwin_cg", fake_cg)
+
+    with pytest.raises(RuntimeError, match="boom"):
+        server.warp_mouse_pointer(100, 100, 1.0)
