@@ -71,6 +71,23 @@ def test_validate_config_rejects_bad_server_port():
     assert arkai_config.validate_config(cfg, require_model=False) is False
 
 
+def test_validate_token_accepts_url_safe_chars():
+    assert server._validate_token("abc-DEF_123.~test-token", "--token") == "abc-DEF_123.~test-token"
+
+
+def test_validate_token_rejects_bad_values():
+    for bad in ["", "   ", "a b&c=d", 'x"y', 123, True, None]:
+        with pytest.raises(SystemExit):
+            server._validate_token(bad, "--token")
+
+
+def test_validate_config_rejects_unsafe_server_token():
+    from arkai import config as arkai_config
+
+    cfg = {"server": {"token": "bad token"}}
+    assert arkai_config.validate_config(cfg, require_model=False) is False
+
+
 def test_warp_mouse_pointer_darwin_ignores_scale(monkeypatch):
     captured = []
     monkeypatch.setattr(server.sys, "platform", "darwin")
