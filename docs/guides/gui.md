@@ -97,6 +97,7 @@ field and the merged configuration, detects out-of-band edits to the file
 (via a semantic hash; conflicts refuse the save and offer a Reload), and
 rejects anything invalid with inline errors. The project-scope `.arkai.yaml`
 is neither read nor written by this dialog.
+The **Server** tab edits the `server.*` keys (`enabled`, `port`, `token`, `open_browser`, `cache_credentials`) that were previously only editable with `arkai config edit --global` or by hand.
 
 ## Configuration
 

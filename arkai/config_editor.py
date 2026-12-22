@@ -9,6 +9,7 @@ target dict, which the caller writes back to disk.
 
 import copy
 import dataclasses
+import re
 from typing import Any
 
 import yaml
@@ -48,6 +49,13 @@ def _sampling_field(name: str) -> Field:
 
 
 FIELD_GROUPS: dict[str, list[Field]] = {
+    "Server": [
+        Field("server.enabled", "Enabled", "bool"),
+        Field("server.port", "Port", "int", minimum=1024, maximum=65535),
+        Field("server.token", "Token", "str"),
+        Field("server.open_browser", "Open browser", "bool"),
+        Field("server.cache_credentials", "Cache credentials", "bool"),
+    ],
     "Agent": [
         Field("agent.name", "Name", "choice", dynamic="agents"),
         Field("agent.mode", "Mode", "choice", choices=("local", "cloud")),
@@ -412,6 +420,9 @@ def validate_input(field: Field, raw: str) -> tuple[bool, str, Any]:
             return False, f"must be a positive integer or k/m size, got {raw!r}", None
         # Store the raw string: the loader/validator already accept suffixes.
         return True, "", raw
+    if field.key == "server.token":
+        if not re.fullmatch(r"[A-Za-z0-9._~-]+", raw):
+            return False, "must contain only [A-Za-z0-9._~-] characters", None
     return True, "", raw  # str
 
 

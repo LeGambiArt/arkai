@@ -133,6 +133,14 @@ class TestValidateInput:
         assert validate_input(string, "m.gguf") == (True, "", "m.gguf")
         assert validate_input(string, "") == (True, "", "")
 
+    def test_server_token_charset(self):
+        token = _field("server.token", "str")
+        assert validate_input(token, "ok-TOKEN_123.~x") == (True, "", "ok-TOKEN_123.~x")
+        ok, message, value = validate_input(token, "bad token")
+        assert ok is False
+        assert "[A-Za-z0-9._~-]" in message
+        assert value is None
+
     def test_empty_input_on_int_rejected(self):
         assert validate_input(_field("inference.port", "int", minimum=1024), "")[0] is False
 
@@ -416,7 +424,10 @@ class TestCustomKeys:
         state = _make_state(project={"plugin": {"a": 1}})
         state._refresh_layers()
         state.rows = state._build_rows()
-        state.cursor = 1  # first Agent field
+        agent_group = next(
+            i for i, r in enumerate(state.rows) if r[0] == "group" and r[1] == "Agent"
+        )
+        state.cursor = agent_group + 1  # first Agent field
         assert state._current_group_prefix() == "agent"
         other = next(i for i, r in enumerate(state.rows) if r[0] == "group" and r[1] == "Other")
         state.cursor = other + 1

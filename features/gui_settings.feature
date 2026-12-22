@@ -37,6 +37,37 @@ Feature: GUI settings dialog for the global (user-scope) configuration
         port: 8081
       """
 
+  Scenario: Saving a server token with unsafe characters is rejected
+    Given no global config file exists
+    When I save the global config with config:
+      """
+      server:
+        token: "bad token"
+      """
+    Then the global configuration save fails with "server.token"
+
+  Scenario: Saving a valid server configuration succeeds
+    Given no global config file exists
+    When I save the global config with config:
+      """
+      server:
+        enabled: true
+        port: 8777
+        token: ok-TOKEN_123.~x
+        open_browser: false
+        cache_credentials: false
+      """
+    Then the global configuration save succeeds
+    And the global configuration file contains:
+      """
+      server:
+        enabled: true
+        port: 8777
+        token: ok-TOKEN_123.~x
+        open_browser: false
+        cache_credentials: false
+      """
+
   Scenario: Saving when chunk_overlap is not smaller than chunk_size is rejected
     Given no global config file exists
     When I save the global config with config:
