@@ -35,7 +35,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from arkai import config as arkai_config
-from arkai import utils
+from arkai import config_web, utils
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -430,6 +430,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True, "sessions": count})
         if path == "/api/config":
             return self._handle_config()
+        if path == "/api/global-config":
+            return self._handle_global_config_get()
         if path == "/api/sessions":
             return self._json(200, {"sessions": MANAGER.list_sessions()})
         parts = path.strip("/").split("/")
@@ -463,6 +465,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._empty(204)
         return self._not_found()
 
+    def do_PUT(self):
+        if not self._authorized():
+            return self._forbidden()
+        path = self._path_only()
+        if path == "/api/global-config":
+            return self._handle_global_config_put()
+        return self._not_found()
+
     # ---------- handlers ----------
 
     def _handle_config(self):
@@ -475,6 +485,35 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             return self._json(400, {"error": f"failed to load config: {exc}"})
         return self._json(200, summary)
+
+    def _handle_global_config_get(self):
+        try:
+            payload = config_web.load_global_config()
+        except config_web.GlobalConfigError as exc:
+            return self._json(422, {"error": exc.errors[0]["message"], "errors": exc.errors})
+        except Exception as exc:
+            return self._json(500, {"error": f"failed to load global config: {exc}"})
+        return self._json(200, payload)
+
+    def _handle_global_config_put(self):
+        body = self._read_body()
+        if body is None:
+            return self._json(413, {"error": "body too large"})
+        try:
+            payload = json.loads(body or b"{}")
+        except json.JSONDecodeError:
+            return self._json(400, {"error": "invalid JSON body"})
+        try:
+            result = config_web.save_global_config(payload if isinstance(payload, dict) else {})
+        except config_web.GlobalConfigError as exc:
+            code = 409 if exc.conflict else 422
+            error = {"error": exc.errors[0]["message"], "errors": exc.errors}
+            if exc.conflict:
+                error["hash"] = exc.current_hash
+            return self._json(code, error)
+        except Exception as exc:
+            return self._json(500, {"error": f"failed to save global config: {exc}"})
+        return self._json(200, result)
 
     def _handle_pick_directory(self):
         try:
