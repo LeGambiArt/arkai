@@ -40,6 +40,18 @@ function tileIdFromEvent(e) {
   }, true);
 });
 
+// Focus follows mouse: pointer entering a tile makes it active and focuses its terminal.
+tilesEl.addEventListener('pointerover', (e) => {
+  const tile = e.target && e.target.closest ? e.target.closest('.tile') : null;
+  if (!tile) return;
+  if (e.relatedTarget && tile.contains(e.relatedTarget)) return; // moving inside the tile
+  if (drag) return; // never change focus mid-drag (ghost is pointer-events:none)
+  const id = tile.dataset.sessionId;
+  setActive(id);
+  const entry = sessions.get(id);
+  if (entry && entry.term) entry.term.focus();
+});
+
 /* ---------- drag to dock ---------- */
 
 let drag = null; // { id, tile, pointerId, startX, startY, active, candidate }
