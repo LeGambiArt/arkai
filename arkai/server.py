@@ -742,6 +742,25 @@ def _validate_port(port, source: str) -> int:
     return port
 
 
+_TOKEN_RE = re.compile(r"[A-Za-z0-9._~-]+")
+
+
+def _validate_token(token, source: str) -> str:
+    """Validate a token from config or CLI; exit with a message on failure."""
+    if isinstance(token, bool) or not isinstance(token, str):
+        utils.error(
+            f"server.token must be a nonempty string of [A-Za-z0-9._~-] characters, "
+            f"got {token!r} (from {source})"
+        )
+        sys.exit(1)
+    if not _TOKEN_RE.fullmatch(token):
+        utils.error(
+            f"server.token must be a nonempty string of [A-Za-z0-9._~-] characters (from {source})"
+        )
+        sys.exit(1)
+    return token
+
+
 def _server_url(port: int, token: str) -> str:
     return f"http://127.0.0.1:{port}/?token={token}"
 
@@ -761,10 +780,14 @@ def cmd_server_start(
     else:
         port = _validate_port(port, "--port")
 
+    if token is not None:
+        token = _validate_token(token, "--token")
     if token is None:
-        token = arkai_config.get_config_value(cfg, "server.token", None) or secrets.token_urlsafe(
-            24
-        )
+        config_token = arkai_config.get_config_value(cfg, "server.token", None)
+        if config_token is not None:
+            token = _validate_token(config_token, "server.token in config")
+        else:
+            token = secrets.token_urlsafe(24)
 
     open_browser = not no_browser and bool(
         arkai_config.get_config_value(cfg, "server.open_browser", True)
@@ -1302,7 +1325,11 @@ def main():
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()
 
-    TOKEN = args.token or secrets.token_urlsafe(24)
+    TOKEN = (
+        _validate_token(args.token, "--token")
+        if args.token is not None
+        else secrets.token_urlsafe(24)
+    )
     url = _server_url(args.port, TOKEN)
     print(f"Arkai GUI: {url}", flush=True)
     if not args.no_browser:

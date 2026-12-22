@@ -41,6 +41,28 @@ def step_config_server_port(context, port):
     }
 
 
+@given('a valid .arkai.yaml file with server token "{token}"')  # ty: ignore[call-non-callable]
+def step_config_server_token(context, token):
+    """Create a config with a pinned GUI server token string."""
+    context.config_file = ".arkai.yaml"
+    context.config_data = {
+        "agent": {"name": "opencode"},
+        "inference": {"backend": "llama-cpp", "model": "test.gguf"},
+        "server": {"token": token},
+    }
+
+
+@given("a valid .arkai.yaml file with server token {token:d}")  # ty: ignore[call-non-callable]
+def step_config_server_token_int(context, token):
+    """Create a config with a non-string GUI server token."""
+    context.config_file = ".arkai.yaml"
+    context.config_data = {
+        "agent": {"name": "opencode"},
+        "inference": {"backend": "llama-cpp", "model": "test.gguf"},
+        "server": {"token": token},
+    }
+
+
 @given("the server is running")  # ty: ignore[call-non-callable]
 def step_server_running(context):
     """Mock the GUI server as running, with a state file."""

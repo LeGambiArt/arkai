@@ -3,6 +3,7 @@
 import argparse
 import copy
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -318,9 +319,13 @@ def validate_config(
             valid = False
         server_token = server_section.get("token")
         if server_token is not None and (
-            not isinstance(server_token, str) or not server_token.strip()
+            isinstance(server_token, bool)
+            or not isinstance(server_token, str)
+            or not re.fullmatch(r"[A-Za-z0-9._~-]+", server_token)
         ):
-            utils.error("server.token must be a nonempty string or null")
+            utils.error(
+                "server.token must be a nonempty string of [A-Za-z0-9._~-] characters or null"
+            )
             valid = False
 
     # Check port ranges
