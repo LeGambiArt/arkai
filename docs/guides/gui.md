@@ -55,6 +55,10 @@ The server writes a log to `~/.local/state/arkai/server-<port>.log`
 (mode `0600`). Stopping the server removes the pid and state files but
 leaves the log in place.
 
+Hovering a tile gives its terminal keyboard focus (focus follows
+mouse): moving the pointer over a tile without clicking makes that tile
+active and routes keyboard input to its terminal.
+
 ## Tiling and docking
 
 Tiles are arranged automatically: with no docked tiles they split the
