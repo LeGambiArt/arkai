@@ -313,6 +313,11 @@ def _validate_managed_fields(config: dict) -> list[dict]:
             else:
                 nested_delete(config, "skills.directories")
 
+    token_value = nested_get(config, "server.token")
+    if token_value is not _MISSING and isinstance(token_value, str) and token_value != "":
+        if not re.fullmatch(r"[A-Za-z0-9._~-]+", token_value):
+            errors.append(_error("server.token", "must contain only [A-Za-z0-9._~-] characters"))
+
     for field in ALL_FIELDS:
         value = nested_get(config, field.key)
         if value is _MISSING:

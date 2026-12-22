@@ -9,6 +9,7 @@ import yaml
 from arkai import utils
 from arkai.config_web import (
     GlobalConfigError,
+    build_schema,
     compute_hash,
     load_global_config,
     save_global_config,
@@ -587,6 +588,56 @@ class TestApiKey:
                     },
                 }
             )
+
+
+class TestSchema:
+    def test_schema_includes_server_group(self):
+        group = next(g for g in build_schema()["groups"] if g["name"] == "Server")
+        assert [f["key"] for f in group["fields"]] == [
+            "server.enabled",
+            "server.port",
+            "server.token",
+            "server.open_browser",
+            "server.cache_credentials",
+        ]
+        assert [f["widget"] for f in group["fields"]] == [
+            "tribool",
+            "int",
+            "text",
+            "tribool",
+            "tribool",
+        ]
+        assert [f["default"] for f in group["fields"]] == [True, 8765, None, True, True]
+
+
+class TestServerFields:
+    def test_server_token_valid_saved(self, tmp_path, monkeypatch):
+        config_home = _config_home(tmp_path, monkeypatch)
+        save_global_config(
+            {"hash": compute_hash({}), "config": {"server": {"token": "ok-TOKEN_123.~x"}}}
+        )
+        saved = utils.load_yaml(str(config_home / "arkai.yaml"))
+        assert saved["server"]["token"] == "ok-TOKEN_123.~x"
+
+    def test_server_token_unsafe_rejected(self, tmp_path, monkeypatch):
+        _config_home(tmp_path, monkeypatch)
+        with pytest.raises(GlobalConfigError) as exc_info:
+            save_global_config(
+                {"hash": compute_hash({}), "config": {"server": {"token": "bad token"}}}
+            )
+        assert any(e["key"] == "server.token" for e in exc_info.value.errors)
+
+    def test_server_token_non_string_rejected(self, tmp_path, monkeypatch):
+        _config_home(tmp_path, monkeypatch)
+        with pytest.raises(GlobalConfigError) as exc_info:
+            save_global_config({"hash": compute_hash({}), "config": {"server": {"token": 123}}})
+        assert any(e["key"] == "server.token" for e in exc_info.value.errors)
+
+    def test_server_port_out_of_range_rejected(self, tmp_path, monkeypatch):
+        _config_home(tmp_path, monkeypatch)
+        with pytest.raises(GlobalConfigError) as exc_info:
+            save_global_config({"hash": compute_hash({}), "config": {"server": {"port": 70000}}})
+        assert any("65535" in e["message"] for e in exc_info.value.errors)
 
 
 class TestPassthrough:

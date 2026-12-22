@@ -1128,6 +1128,7 @@ function renderScalarField(field, parent) {
   else if (field.widget === 'text') control = buildTextInput(field, controlWrap);
   else control = buildTextInput(field, controlWrap);
   if (field.widget === 'text' && field.kind === 'url') hint.textContent = 'https endpoint; credentials, query and fragment are rejected';
+  if (field.key === 'server.token') hint.textContent = 'letters, digits and . _ ~ - only; empty clears the pinned token';
   parent.append(row);
   return control;
 }
@@ -1932,6 +1933,11 @@ function validateControl(field, ctrl, key, row) {
     if (!Array.isArray(raw)) return 'must be a list of strings';
     if (raw.some(v => typeof v !== 'string' || !v.trim())) return 'entries must be non-empty strings';
     return null;
+  }
+  if (key === 'server.token') {
+    const v = ctrl.value.trim();
+    if (v === '') return null;
+    return /^[A-Za-z0-9._~-]+$/.test(v) ? null : 'must contain only [A-Za-z0-9._~-] characters';
   }
   return null;
 }
