@@ -156,5 +156,19 @@ Service). Arkai reads it once per launch and keeps resolved keys in memory
 only for that launch. Existing per-provider keyring items remain supported
 as a fallback, but each distinct item may trigger its own OS prompt.
 
+When sessions are started from the Arkai GUI (`arkai server`), each session
+is a new agent process, so keychain-backed credentials would otherwise be
+resolved — and could prompt — on every session. The GUI can resolve them
+once per server run and pass them to session children in memory. Use the
+"Unlock cloud credentials" and "Forget cached credentials" buttons in the
+new-session dialog to control this, and see `server.cache_credentials` in
+the [configuration reference](configuration.md) to disable caching entirely.
+Providers that reference the same keychain item share a single read (and a
+single unlock) — one item, one prompt per server run, regardless of how many
+providers bind to it.
+Project `.arkai.yaml` overrides that point at a different keychain item
+trigger exactly one fresh read; overrides pointing at the same item are
+served from the cache.
+
 See the [cloud provider design](../design/cloud-providers.md) for
 credential handling, sandbox network rules, and adapter behavior.

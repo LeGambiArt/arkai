@@ -27,6 +27,13 @@
       </span>
     </label>
     <div id="ns-config" class="config-summary muted">Enter a project path to detect configuration.</div>
+    <div id="ns-credentials" class="credential-status muted" hidden>
+      <span id="ns-credentials-text"></span>
+      <div class="credential-actions">
+        <button type="button" id="ns-unlock" class="linklike">Unlock cloud credentials</button>
+        <button type="button" id="ns-forget" class="linklike">Forget cached credentials</button>
+      </div>
+    </div>
     <label>Agent
       <select id="ns-agent" name="agent" disabled></select>
     </label>

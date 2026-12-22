@@ -430,6 +430,10 @@ def _custom_cloud_environment(config: dict) -> dict[str, str]:
     uses_keychain = any(
         isinstance(provider.get("api_key"), dict)
         and provider["api_key"].get("source") == "keychain"
+        and not (
+            provider.get("api_key_environment_name")
+            and os.environ.get(provider["api_key_environment_name"], "").strip()
+        )
         for provider in config["providers"].values()
     )
     credential_cache = _KeychainCredentialCache(_load_system_keyring()) if uses_keychain else None
@@ -489,10 +493,77 @@ def custom_cloud_model_protocol(provider: dict, model: dict) -> str:
     return model.get("protocol") or provider["protocol"]
 
 
+def _read_keychain_item(credential_cache, provider_id, service, account):
+    """Read one keychain item; raise RuntimeError naming the provider on failure."""
+    try:
+        key = credential_cache.get_password(service, account)
+    except _InvalidKeychainBundle as error:
+        raise RuntimeError(str(error)) from None
+    except Exception:
+        raise RuntimeError(
+            f"Could not access the system keychain for custom provider "
+            f"{provider_id!r}; check that a supported keychain is available"
+        ) from None
+    if not isinstance(key, str) or not key.strip():
+        raise RuntimeError(
+            f"No API key found in the system keychain for custom provider "
+            f"{provider_id!r} (service {service!r}, account {account!r})"
+        )
+    return key.strip()
+
+
+def resolve_keychain_credentials(references):
+    """Bulk-read (service, account) keychain items with one bundle load.
+
+    `references`: list of (provider_id, service, account) tuples, all with
+    source == "keychain". Returns dict[(provider_id, service, account)] -> key (str, stripped).
+    Raises RuntimeError naming the provider on the first unreadable or empty item.
+    """
+    credential_cache = _KeychainCredentialCache(_load_system_keyring())
+    resolved: dict[tuple[str, str, str], str] = {}
+    try:
+        for provider_id, service, account in references:
+            resolved[(provider_id, service, account)] = _read_keychain_item(
+                credential_cache, provider_id, service, account
+            )
+    finally:
+        credential_cache.clear()
+    return resolved
+
+
+def resolve_keychain_credentials_partial(references):
+    """Like resolve_keychain_credentials but collects failures instead of raising.
+
+    One bundle load serves all references. Returns (resolved, failed) where
+    `resolved` maps (provider_id, service, account) -> key and `failed` is a
+    list of {"provider_id": ..., "message": ...} dicts in reference order.
+    """
+    credential_cache = _KeychainCredentialCache(_load_system_keyring())
+    resolved: dict[tuple[str, str, str], str] = {}
+    failed: list[dict] = []
+    try:
+        for provider_id, service, account in references:
+            try:
+                resolved[(provider_id, service, account)] = _read_keychain_item(
+                    credential_cache, provider_id, service, account
+                )
+            except RuntimeError as exc:
+                failed.append({"provider_id": provider_id, "message": str(exc)})
+    finally:
+        credential_cache.clear()
+    return resolved, failed
+
+
 def custom_cloud_api_key(
     provider: dict, credential_cache: _KeychainCredentialCache | None = None
 ) -> str | None:
     """Resolve the optional API key from its configured source."""
+    variable = provider.get("api_key_environment_name")
+    if variable:
+        injected = os.environ.get(variable, "").strip()
+        if injected:
+            return injected
+
     api_key = provider.get("api_key")
     if not api_key:
         return None

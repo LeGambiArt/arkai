@@ -681,3 +681,144 @@ def test_discovery_resolves_keychain_once_for_discovery_and_environment(monkeypa
     assert environment == {runtime_name: "gateway-secret"}
     # One bundle read serves both the discovery request and the launch env.
     assert keychain_reads == [bundle_reference]
+
+
+def test_environment_binding_short_circuits_keyring(monkeypatch) -> None:
+    """A pre-injected ARKAI_CUSTOM_API_KEY_* binding wins over the keychain."""
+    monkeypatch.setattr(
+        cloud_provider,
+        "_load_system_keyring",
+        lambda: (_ for _ in ()).throw(AssertionError("keychain must not be loaded")),
+    )
+    config = cloud_provider.normalize_custom_cloud_config(
+        _base_config({"source": "keychain", "service": "arkai/cloud", "account": "gateway"})
+    )
+    environment_name = config["providers"]["gateway"]["api_key_environment_name"]
+    monkeypatch.setenv(environment_name, "injected-secret")
+
+    environment = cloud_provider.custom_cloud_environment(config)
+
+    assert environment == {environment_name: "injected-secret"}
+
+
+def test_resolve_keychain_credentials_bundle_and_legacy(monkeypatch) -> None:
+    backend_type = type("TestKeychain", (), {"__module__": "keyring.backends.macos"})
+    bundle_reference = (
+        cloud_provider._KEYCHAIN_BUNDLE_SERVICE,
+        cloud_provider._KEYCHAIN_BUNDLE_ACCOUNT,
+    )
+    bundle = json.dumps(
+        {
+            "version": 1,
+            "credentials": [
+                {"service": "arkai/cloud", "account": "gateway", "key": "gateway-secret"},
+            ],
+        }
+    )
+    calls = []
+
+    def get_password(service, account):
+        calls.append((service, account))
+        if (service, account) == bundle_reference:
+            return bundle
+        if (service, account) == ("arkai/cloud", "legacy"):
+            return "legacy-secret"
+        return None
+
+    monkeypatch.setitem(
+        sys.modules,
+        "keyring",
+        SimpleNamespace(get_keyring=lambda: backend_type(), get_password=get_password),
+    )
+
+    resolved = cloud_provider.resolve_keychain_credentials(
+        [("gw", "arkai/cloud", "gateway"), ("legacy-provider", "arkai/cloud", "legacy")]
+    )
+
+    assert resolved == {
+        ("gw", "arkai/cloud", "gateway"): "gateway-secret",
+        ("legacy-provider", "arkai/cloud", "legacy"): "legacy-secret",
+    }
+    # One bundle read; the gateway ref is served from the bundle, the
+    # legacy ref falls back to a single direct item read.
+    assert calls == [bundle_reference, ("arkai/cloud", "legacy")]
+
+
+def test_resolve_keychain_credentials_empty_item_raises_naming_provider(monkeypatch) -> None:
+    backend_type = type("TestKeychain", (), {"__module__": "keyring.backends.macos"})
+    monkeypatch.setitem(
+        sys.modules,
+        "keyring",
+        SimpleNamespace(
+            get_keyring=lambda: backend_type(),
+            get_password=lambda *_: None,
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="missing-provider"):
+        cloud_provider.resolve_keychain_credentials(
+            [("missing-provider", "arkai/cloud", "missing")]
+        )
+
+
+def test_custom_cloud_environment_skips_keyring_when_all_bindings_injected(monkeypatch) -> None:
+    monkeypatch.setattr(
+        cloud_provider,
+        "_load_system_keyring",
+        lambda: (_ for _ in ()).throw(AssertionError("keychain must not be loaded")),
+    )
+    config = cloud_provider.normalize_custom_cloud_config(
+        {
+            "base_url": "https://gateway.example/v1",
+            "default_provider": "gateway",
+            "providers": {
+                "gateway": {
+                    "default_model": "org/model",
+                    "api_key": {
+                        "source": "keychain",
+                        "service": "arkai/cloud",
+                        "account": "gateway",
+                    },
+                },
+                "private": {
+                    "default_model": "org/model",
+                    "api_key": {
+                        "source": "keychain",
+                        "service": "arkai/cloud",
+                        "account": "private",
+                    },
+                },
+            },
+        }
+    )
+    for provider in config["providers"].values():
+        monkeypatch.setenv(
+            provider["api_key_environment_name"], f"secret-{provider['provider_id']}"
+        )
+
+    environment = cloud_provider.custom_cloud_environment(config)
+
+    for provider in config["providers"].values():
+        assert (
+            environment[provider["api_key_environment_name"]] == f"secret-{provider['provider_id']}"
+        )
+
+
+def test_resolve_keychain_credentials_partial_collects_failures(monkeypatch) -> None:
+    backend_type = type("TestKeychain", (), {"__module__": "keyring.backends.macos"})
+    monkeypatch.setitem(
+        sys.modules,
+        "keyring",
+        SimpleNamespace(
+            get_keyring=lambda: backend_type(),
+            get_password=lambda *_: None,
+        ),
+    )
+
+    resolved, failed = cloud_provider.resolve_keychain_credentials_partial(
+        [("a", "arkai/cloud", "missing")]
+    )
+
+    assert resolved == {}
+    assert [entry["provider_id"] for entry in failed] == ["a"]
+    assert "missing" in failed[0]["message"]

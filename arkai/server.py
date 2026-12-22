@@ -34,10 +34,12 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from arkai import cloud_provider, config_web, credential_cache, utils
 from arkai import config as arkai_config
-from arkai import config_web, utils
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+_CREDENTIAL_CACHE = credential_cache.CredentialCache()
 
 BUFFER_MAX_CHUNKS = 2000
 KEEPALIVE_SECONDS = 15
@@ -112,7 +114,26 @@ def config_summary(project):
         "wtmcp_enabled": arkai_config.get_config_value(
             cfg, "wtmcp.enabled", arkai_config.DEFAULTS["wtmcp"]["enabled"]
         ),
+        "cloud_credentials": credential_cache.status_for_config(
+            cfg,
+            _CREDENTIAL_CACHE,
+            arkai_config.get_config_value(cfg, "server.cache_credentials", True),
+        ),
     }
+
+
+def _session_credential_bindings(project_dir):
+    cfg = arkai_config.load_config(project_dir=project_dir)
+    if not arkai_config.get_config_value(cfg, "server.cache_credentials", True):
+        return {}
+    raw = arkai_config.get_config_value(cfg, "agent.cloud.custom")
+    if not raw:
+        return {}
+    try:
+        custom = cloud_provider.normalize_custom_cloud_config(raw)
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from None
+    return _CREDENTIAL_CACHE.ensure_bindings(custom)
 
 
 class SessionManager:
@@ -142,11 +163,14 @@ class SessionManager:
         if name:
             cmd += ["--session", name]
 
+        credential_env = _session_credential_bindings(resolved)
+
         pid, fd = os.forkpty()
         if pid == 0:
             try:
                 os.chdir(resolved)
                 env = dict(os.environ)
+                env.update(credential_env)
                 env["TERM"] = "xterm-256color"
                 env["ARKAI_GUI"] = "1"
                 os.execvpe(cmd[0], cmd, env)
@@ -452,6 +476,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_pick_directory()
         if path == "/api/mouse/warp":
             return self._handle_mouse_warp()
+        if path == "/api/credentials/unlock":
+            return self._handle_credentials_unlock()
+        if path == "/api/credentials/forget":
+            return self._handle_credentials_forget()
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "sessions":
             session_id, action = parts[2], parts[3]
             if action == "input":
@@ -553,11 +581,39 @@ class Handler(BaseHTTPRequestHandler):
         name = payload.get("name", "") or ""
         try:
             session = MANAGER.create_session(project, agent, name)
-        except ValueError as exc:
+        except (RuntimeError, ValueError) as exc:
             return self._json(400, {"error": str(exc)})
         except Exception as exc:
             return self._json(500, {"error": f"failed to start session: {exc}"})
         return self._json(201, session.to_dict())
+
+    def _handle_credentials_unlock(self):
+        body = self._read_body()
+        if body is None:
+            return self._json(413, {"error": "body too large"})
+        try:
+            payload = json.loads(body or b"{}")
+        except json.JSONDecodeError:
+            return self._json(400, {"error": "invalid JSON body"})
+        project = payload.get("project") if isinstance(payload, dict) else None
+        if not project:
+            return self._json(400, {"error": "project is required"})
+        try:
+            resolved = _validate_project(project)
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+        try:
+            cfg = arkai_config.load_config(project_dir=resolved)
+        except Exception as exc:
+            return self._json(400, {"error": f"failed to load config: {exc}"})
+        try:
+            report = credential_cache.unlock_for_project(cfg, _CREDENTIAL_CACHE)
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+        return self._json(200, report)
+
+    def _handle_credentials_forget(self):
+        return self._json(200, credential_cache.forget(_CREDENTIAL_CACHE))
 
     def _handle_input(self, session_id):
         body = self._read_body()
