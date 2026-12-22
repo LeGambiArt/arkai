@@ -236,7 +236,7 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && drag) { endDrag(false); return; }
   if (!isNavCombo(e)) return;       // Ctrl+Alt only
   if (drag) return;                 // never navigate mid-drag
-  if (dialog && dialog.open) return; // modal open: let native control handle it
+  if ((dialog && dialog.open) || (settingsDialog && settingsDialog.open)) return; // modal open: let native control handle it
   e.preventDefault();               // swallow combo so nothing else sees it
   e.stopPropagation();
   navigateToTile(e.key);
@@ -659,3 +659,1275 @@ async function restoreSessions() {
 
 pollHealth();
 restoreSessions();
+
+/* ---------- settings (global configuration) ---------- */
+
+const settingsBtn = document.getElementById('settings-btn');
+const settingsDialog = document.getElementById('settings-dialog');
+const settingsForm = document.getElementById('settings-form');
+const settingsPath = document.getElementById('settings-path');
+const settingsBanner = document.getElementById('settings-banner');
+const settingsTabs = document.getElementById('settings-tabs');
+const settingsPanels = document.getElementById('settings-panels');
+const settingsErrors = document.getElementById('settings-errors');
+const settingsSave = document.getElementById('settings-save');
+const settingsCancel = document.getElementById('settings-cancel');
+const settingsClose = document.getElementById('settings-close');
+const toastEl = document.getElementById('toast');
+
+let settingsState = null; // { hash, config, custom: [{key, yaml}], schema, path, tab }
+
+function escapeHtml(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function sanitizeKey(key) { return key.replace(/[^A-Za-z0-9_]/g, '-'); }
+
+function nestedGet(d, key) {
+  let cur = d;
+  for (const part of key.split('.')) {
+    if (cur == null || typeof cur !== 'object' || !(part in cur)) return undefined;
+    cur = cur[part];
+  }
+  return cur;
+}
+
+function nestedSet(d, key, value) {
+  const parts = key.split('.');
+  let cur = d;
+  for (const part of parts.slice(0, -1)) {
+    if (typeof cur[part] !== 'object' || cur[part] === null || Array.isArray(cur[part])) cur[part] = {};
+    cur = cur[part];
+  }
+  cur[parts[parts.length - 1]] = value;
+}
+
+function nestedDelete(d, key) {
+  const parts = key.split('.');
+  const chain = [d];
+  for (const part of parts.slice(0, -1)) {
+    if (typeof chain[chain.length - 1]?.[part] !== 'object' || chain[chain.length - 1]?.[part] === null) return;
+    chain.push(chain[chain.length - 1][part]);
+  }
+  const last = chain[chain.length - 1];
+  if (!(parts[parts.length - 1] in last)) return;
+  delete last[parts[parts.length - 1]];
+  for (let i = chain.length - 1; i > 0; i--) {
+    if (Object.keys(chain[i]).length === 0) delete chain[i - 1][parts[i - 1]];
+    else break;
+  }
+}
+
+function structuredCloneSafe(v) { return v === undefined ? {} : JSON.parse(JSON.stringify(v)); }
+
+function fmtDefault(v) {
+  if (v === undefined || v === null) return 'unset';
+  if (typeof v === 'boolean') return v ? 'true' : 'false';
+  if (typeof v === 'number') return String(v);
+  if (typeof v === 'string') return v.length > 40 ? v.slice(0, 40) + '…' : v;
+  try { const s = JSON.stringify(v); return s.length > 40 ? s.slice(0, 40) + '…' : s; } catch (_) { return String(v); }
+}
+
+function showToast(msg) {
+  toastEl.textContent = msg;
+  toastEl.hidden = false;
+  requestAnimationFrame(() => toastEl.classList.add('show'));
+  setTimeout(() => { toastEl.classList.remove('show'); setTimeout(() => { toastEl.hidden = true; }, 250); }, 3000);
+}
+
+function setBanner(text, isError, withReload) {
+  settingsBanner.textContent = '';
+  if (!text) { settingsBanner.hidden = true; settingsBanner.classList.remove('error'); return; }
+  settingsBanner.hidden = false;
+  settingsBanner.classList.toggle('error', !!isError);
+  settingsBanner.append(document.createTextNode(text));
+  if (withReload) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = 'Reload';
+    btn.addEventListener('click', () => openSettings());
+    settingsBanner.append(document.createElement('br'), btn);
+  }
+}
+
+function clearFieldErrors(root) {
+  root = root || settingsPanels;
+  for (const el of root.querySelectorAll('.field-error')) el.textContent = '';
+  for (const el of root.querySelectorAll('.invalid')) el.classList.remove('invalid');
+}
+
+function setFieldError(key, message) {
+  const row = settingsPanels.querySelector(`[data-key="${CSS.escape(key)}"]`);
+  if (!row) return false;
+  const err = row.querySelector('.field-error');
+  const ctrl = row.querySelector('input, select, textarea');
+  if (err) err.textContent = message;
+  if (ctrl) ctrl.classList.add('invalid');
+  return true;
+}
+
+function setErrorsSummary(errors) {
+  if (!errors.length) { settingsErrors.hidden = true; settingsErrors.textContent = ''; return; }
+  settingsErrors.hidden = false;
+  settingsErrors.innerHTML = '<ul>' + errors.map(e => `<li>${escapeHtml(e.key ? e.key + ': ' : '')}${escapeHtml(e.message)}</li>`).join('') + '</ul>';
+}
+
+function focusFirstError() {
+  const ctrl = settingsPanels.querySelector('.invalid');
+  if (!ctrl) return;
+  const row = ctrl.closest('[data-key]');
+  if (row) {
+    const panel = row.closest('.settings-panel');
+    if (panel && !panel.classList.contains('active')) activateTab(panel.id.replace(/^panel-/, ''));
+    ctrl.scrollIntoView({ block: 'center' });
+  }
+  ctrl.focus();
+}
+
+function activateTab(tabId) {
+  for (const btn of settingsTabs.querySelectorAll('.settings-tab')) {
+    const on = btn.dataset.tab === tabId;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-selected', on ? 'true' : 'false');
+  }
+  for (const panel of settingsPanels.querySelectorAll('.settings-panel')) {
+    panel.classList.toggle('active', panel.id === `panel-${tabId}`);
+  }
+  if (settingsState) settingsState.tab = tabId;
+}
+
+function renderTabs(schema) {
+  settingsTabs.textContent = '';
+  const tabs = schema.groups.map(g => g.name);
+  tabs.push('Profiles', 'Custom keys');
+  for (const name of tabs) {
+    const id = name === 'Profiles' ? 'profiles' : name === 'Custom keys' ? 'custom' : sanitizeKey(name);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'settings-tab';
+    btn.dataset.tab = id;
+    btn.setAttribute('role', 'tab');
+    btn.setAttribute('aria-selected', 'false');
+    btn.textContent = name;
+    btn.addEventListener('click', () => activateTab(id));
+    settingsTabs.append(btn);
+  }
+}
+
+function defaultSuffix(field) {
+  const d = fmtDefault(field.default);
+  return ` <span class="muted">(default: ${escapeHtml(d)})</span>`;
+}
+
+function makeFieldRow(field, opts) {
+  opts = opts || {};
+  const row = document.createElement('div');
+  row.className = 'field-row';
+  row.dataset.key = field.key;
+  const id = 'f-' + sanitizeKey(field.key);
+  const label = document.createElement('label');
+  label.htmlFor = id;
+  label.innerHTML = escapeHtml(field.label) + (opts.required ? ' <span class="muted">*</span>' : '') + defaultSuffix(field);
+  row.append(label);
+  const controlWrap = document.createElement('div');
+  row.append(controlWrap);
+  const hint = document.createElement('div');
+  hint.className = 'hint';
+  const err = document.createElement('div');
+  err.className = 'field-error';
+  row.append(hint, err);
+  return { row, controlWrap, hint, err, id };
+}
+
+function currentValue(key, target) { return nestedGet(target || settingsState.config, key); }
+
+function writeValue(key, value, target) {
+  const t = target || settingsState.config;
+  if (value === undefined) nestedDelete(t, key);
+  else nestedSet(t, key, value);
+}
+
+/* --- individual control builders (append into controlWrap) --- */
+
+function buildTriBool(field, wrap, target) {
+  const raw = currentValue(field.key, target);
+  let state = raw === true ? 'true' : raw === false ? 'false' : 'unset';
+  const span = document.createElement('span');
+  span.className = 'tri';
+  const input = document.createElement('input');
+  input.type = 'checkbox';
+  input.id = 'f-' + sanitizeKey(field.key);
+  const caption = document.createElement('span');
+  caption.className = 'tri-state';
+  const apply = () => {
+    input.indeterminate = state === 'unset';
+    input.checked = state === 'true';
+    caption.textContent = state;
+  };
+  input.addEventListener('click', () => {
+    state = state === 'unset' ? 'true' : state === 'true' ? 'false' : 'unset';
+    apply();
+    writeValue(field.key, state === 'unset' ? undefined : state === 'true', target);
+  });
+  apply();
+  span.append(input, caption);
+  wrap.append(span);
+  return { apply, getState: () => state, setState: (v) => { state = v; apply(); } };
+}
+
+function buildSelect(field, wrap, target) {
+  const raw = currentValue(field.key, target);
+  const select = document.createElement('select');
+  select.id = 'f-' + sanitizeKey(field.key);
+  const unset = document.createElement('option');
+  unset.value = '';
+  unset.textContent = `(unset — default: ${fmtDefault(field.default)})`;
+  select.append(unset);
+  const choices = field.choices || [];
+  for (const choice of choices) {
+    const opt = document.createElement('option');
+    opt.value = choice;
+    opt.textContent = choice;
+    select.append(opt);
+  }
+  if (typeof raw === 'string' && raw !== '' && !choices.includes(raw)) {
+    const opt = document.createElement('option');
+    opt.value = raw;
+    opt.textContent = `${raw} (not a listed choice)`;
+    select.append(opt);
+  }
+  select.value = typeof raw === 'string' ? raw : '';
+  select.addEventListener('change', () => {
+    writeValue(field.key, select.value === '' ? undefined : select.value, target);
+  });
+  wrap.append(select);
+  return select;
+}
+
+function buildTextInput(field, wrap, target) {
+  const raw = currentValue(field.key, target);
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.id = 'f-' + sanitizeKey(field.key);
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  if (raw !== undefined && raw !== null) input.value = String(raw);
+  if (field.default !== null && field.default !== undefined) input.placeholder = String(field.default);
+  if (field.widget === 'context') input.placeholder = input.placeholder || '65536 or 64k';
+  input.addEventListener('input', () => {
+    const v = input.value;
+    writeValue(field.key, v === '' ? undefined : v, target);
+  });
+  wrap.append(input);
+  return input;
+}
+
+const INT_RE = /^-?[0-9]+$/;
+const FLOAT_RE = /^-?[0-9]+(\.[0-9]+)?$/;
+
+function buildNumberInput(field, wrap, target) {
+  const raw = currentValue(field.key, target);
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.inputMode = 'decimal';
+  input.id = 'f-' + sanitizeKey(field.key);
+  input.autocomplete = 'off';
+  if (typeof raw === 'number' && Number.isFinite(raw)) input.value = String(raw);
+  if (field.default !== null && field.default !== undefined) input.placeholder = String(field.default);
+  input.addEventListener('input', () => {
+    const v = input.value.trim();
+    const parsed = field.widget === 'int' ? parseInt(v, 10) : parseFloat(v);
+    if (v !== '' && Number.isFinite(parsed)) writeValue(field.key, parsed, target);
+    else if (v === '') writeValue(field.key, undefined, target);
+  });
+  wrap.append(input);
+  return input;
+}
+
+function buildApiKey(field, wrap, target) {
+  const raw = currentValue(field.key, target);
+  const box = document.createElement('div');
+  box.className = 'api-key';
+  const select = document.createElement('select');
+  select.id = 'f-' + sanitizeKey(field.key);
+  for (const [value, label] of [['', '(unset)'], ['environment', 'environment'], ['keychain', 'keychain']]) {
+    const opt = document.createElement('option');
+    opt.value = value;
+    opt.textContent = label;
+    select.append(opt);
+  }
+  const envName = document.createElement('input');
+  envName.type = 'text';
+  envName.placeholder = 'VARIABLE_NAME';
+  envName.autocomplete = 'off';
+  const svc = document.createElement('input');
+  svc.type = 'text';
+  svc.placeholder = 'service';
+  svc.autocomplete = 'off';
+  const acct = document.createElement('input');
+  acct.type = 'text';
+  acct.placeholder = 'account';
+  acct.autocomplete = 'off';
+  const envRow = document.createElement('div');
+  envRow.className = 'list-row';
+  envRow.append(envName);
+  const keyRow = document.createElement('div');
+  keyRow.className = 'list-rows';
+  keyRow.append(svc, acct);
+  const sync = () => {
+    const mode = select.value;
+    envRow.hidden = mode !== 'environment';
+    keyRow.hidden = mode !== 'keychain';
+  };
+  const write = () => {
+    const mode = select.value;
+    if (mode === '') { writeValue(field.key, undefined, target); return; }
+    if (mode === 'environment') {
+      const name = envName.value.trim();
+      writeValue(field.key, name ? { source: 'environment', name } : undefined, target);
+      return;
+    }
+    const s = svc.value.trim(), a = acct.value.trim();
+    writeValue(field.key, s && a ? { source: 'keychain', service: s, account: a } : undefined, target);
+  };
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    if (raw.source === 'environment') { select.value = 'environment'; envName.value = typeof raw.name === 'string' ? raw.name : ''; }
+    else if (raw.source === 'keychain') { select.value = 'keychain'; svc.value = typeof raw.service === 'string' ? raw.service : ''; acct.value = typeof raw.account === 'string' ? raw.account : ''; }
+  }
+  select.addEventListener('change', () => { sync(); write(); });
+  for (const el of [envName, svc, acct]) el.addEventListener('input', () => { write(); });
+  sync();
+  box.append(select, envRow, keyRow);
+  wrap.append(box);
+  return { select, envName, svc, acct, write, sync };
+}
+
+function buildStringList(field, wrap, target) {
+  const raw = currentValue(field.key, target);
+  let items = Array.isArray(raw) ? raw.filter(v => typeof v === 'string') : [];
+  const list = document.createElement('div');
+  list.className = 'list-rows';
+  const render = () => {
+    list.textContent = '';
+    items.forEach((entry, index) => {
+      const rowEl = document.createElement('div');
+      rowEl.className = 'list-row';
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.value = entry;
+      input.autocomplete = 'off';
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = '×';
+      remove.className = 'danger';
+      remove.addEventListener('click', () => { items.splice(index, 1); write(); render(); });
+      input.addEventListener('input', () => { items[index] = input.value; write(); });
+      rowEl.append(input, remove);
+      list.append(rowEl);
+    });
+  };
+  const write = () => {
+    const cleaned = items.map(s => s.trim()).filter(Boolean);
+    writeValue(field.key, cleaned.length ? cleaned : undefined, target);
+  };
+  const add = document.createElement('button');
+  add.type = 'button';
+  add.textContent = 'Add directory';
+  add.addEventListener('click', () => { items.push(''); render(); write(); });
+  render();
+  wrap.append(list, add);
+  return { list, write };
+}
+
+/* --- field row dispatch --- */
+
+function renderScalarField(field, parent) {
+  const { row, controlWrap, hint, err, id } = makeFieldRow(field);
+  let control = null;
+  if (field.widget === 'tribool') control = buildTriBool(field, controlWrap);
+  else if (field.widget === 'select') control = buildSelect(field, controlWrap);
+  else if (field.widget === 'int' || field.widget === 'float') control = buildNumberInput(field, controlWrap);
+  else if (field.widget === 'context') { control = buildTextInput(field, controlWrap); hint.textContent = 'accepts e.g. 65536, 64k, 1m'; }
+  else if (field.widget === 'api_key') control = buildApiKey(field, controlWrap);
+  else if (field.widget === 'string_list') control = buildStringList(field, controlWrap);
+  else if (field.widget === 'text') control = buildTextInput(field, controlWrap);
+  else control = buildTextInput(field, controlWrap);
+  if (field.widget === 'text' && field.kind === 'url') hint.textContent = 'https endpoint; credentials, query and fragment are rejected';
+  parent.append(row);
+  return control;
+}
+
+function renderGroupPanel(group) {
+  const panel = document.createElement('div');
+  panel.className = 'settings-panel';
+  panel.id = 'panel-' + sanitizeKey(group.name);
+  panel.setAttribute('role', 'tabpanel');
+  for (const field of group.fields) renderScalarField(field, panel);
+  return panel;
+}
+
+/* --- collections --- */
+
+const INT_MEMBER_MIN = { memory_mb: 1, cpus: 1, pids: 1, timeout: 0 };
+const PROFILE_NAME_RE = /^[A-Za-z0-9_]+$/;
+const PROVIDER_ID_RE = /^[A-Za-z0-9_-]+$/;
+const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const VOLUME_RE = /^(\/|~\/).*(:ro)?$/;
+
+function makeMemberRow(member, entry, prefix) {
+  const key = `${prefix}.${member.key}`;
+  const row = document.createElement('div');
+  row.className = 'member-row';
+  row.dataset.key = key;
+  const id = 'f-' + sanitizeKey(key);
+  const label = document.createElement('label');
+  label.htmlFor = id;
+  label.innerHTML = escapeHtml(member.label) + (member.required ? ' <span class="muted">*</span>' : '');
+  const controlWrap = document.createElement('div');
+  const control = buildMemberControl(member, controlWrap, entry, prefix);
+  row.append(label, controlWrap);
+  const err = document.createElement('div');
+  err.className = 'field-error';
+  row.append(err);
+  return { row, control, err };
+}
+
+function buildMemberControl(member, wrap, entry, prefix) {
+  const key = `${prefix}.${member.key}`;
+  const raw = nestedGet(entry, member.key);
+  if (member.widget === 'tribool') return buildTriBool({ ...member, key: member.key }, wrap, entry);
+  if (member.widget === 'select') return buildSelect({ ...member, key: member.key }, wrap, entry);
+  if (member.widget === 'float' || member.widget === 'int') {
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.inputMode = 'decimal';
+    input.id = 'f-' + sanitizeKey(key);
+    input.autocomplete = 'off';
+    if (typeof raw === 'number') input.value = String(raw);
+    if (member.minimum !== null && member.minimum !== undefined) input.min = String(member.minimum);
+    input.addEventListener('input', () => {
+      const v = input.value.trim();
+      const parsed = member.widget === 'int' ? parseInt(v, 10) : parseFloat(v);
+      if (v !== '' && Number.isFinite(parsed)) writeValue(member.key, parsed, entry);
+      else if (v === '') writeValue(member.key, undefined, entry);
+    });
+    wrap.append(input);
+    return input;
+  }
+  if (member.widget === 'api_key') return buildApiKey({ ...member, key: member.key }, wrap, entry);
+  if (member.widget === 'volume_list' || member.widget === 'env_map' || member.widget === 'models_table') return null;
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.id = 'f-' + sanitizeKey(key);
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  if (typeof raw === 'string') input.value = raw;
+  else if (typeof raw === 'number' || typeof raw === 'boolean') input.value = String(raw);
+  input.addEventListener('input', () => {
+    writeValue(member.key, input.value === '' ? undefined : input.value, entry);
+  });
+  wrap.append(input);
+  return input;
+}
+
+function buildSimpleListRows(entry, memberKey, placeholder, rowValidator) {
+  const container = document.createElement('div');
+  const list = document.createElement('div');
+  list.className = 'list-rows';
+  const raw = nestedGet(entry, memberKey);
+  let items = Array.isArray(raw) ? raw.filter(v => typeof v === 'string') : [];
+  const write = () => {
+    const cleaned = items.map(s => s.trim()).filter(Boolean);
+    if (cleaned.length) nestedSet(entry, memberKey, cleaned);
+    else nestedDelete(entry, memberKey);
+  };
+  const render = () => {
+    list.textContent = '';
+    items.forEach((entryValue, index) => {
+      const rowEl = document.createElement('div');
+      rowEl.className = 'list-row';
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.value = entryValue;
+      input.placeholder = placeholder || '';
+      input.autocomplete = 'off';
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = '×';
+      remove.className = 'danger';
+      remove.addEventListener('click', () => { items.splice(index, 1); write(); render(); });
+      input.addEventListener('input', () => { items[index] = input.value; write(); });
+      rowEl.append(input, remove);
+      list.append(rowEl);
+    });
+  };
+  const add = document.createElement('button');
+  add.type = 'button';
+  add.textContent = 'Add';
+  add.addEventListener('click', () => { items.push(''); render(); write(); });
+  render();
+  container.append(list, add);
+  return container;
+}
+
+function buildEnvironmentRows(entry) {
+  const container = document.createElement('div');
+  const list = document.createElement('div');
+  list.className = 'list-rows';
+  const raw = nestedGet(entry, 'environment');
+  let rows = raw && typeof raw === 'object' && !Array.isArray(raw)
+    ? Object.entries(raw).map(([k, v]) => ({ key: k, value: String(v) }))
+    : [];
+  const write = () => {
+    const obj = {};
+    for (const row of rows) {
+      const k = row.key.trim();
+      if (k) obj[k] = row.value;
+    }
+    if (Object.keys(obj).length) nestedSet(entry, 'environment', obj);
+    else nestedDelete(entry, 'environment');
+  };
+  const render = () => {
+    list.textContent = '';
+    rows.forEach((row, index) => {
+      const rowEl = document.createElement('div');
+      rowEl.className = 'list-row';
+      const k = document.createElement('input');
+      k.type = 'text'; k.placeholder = 'KEY'; k.value = row.key; k.autocomplete = 'off';
+      const eq = document.createElement('span'); eq.textContent = '=';
+      const v = document.createElement('input');
+      v.type = 'text'; v.placeholder = 'VALUE'; v.value = row.value; v.autocomplete = 'off';
+      const remove = document.createElement('button');
+      remove.type = 'button'; remove.textContent = '×'; remove.className = 'danger';
+      remove.addEventListener('click', () => { rows.splice(index, 1); write(); render(); });
+      k.addEventListener('input', () => { rows[index].key = k.value; write(); });
+      v.addEventListener('input', () => { rows[index].value = v.value; write(); });
+      rowEl.append(k, eq, v, remove);
+      list.append(rowEl);
+    });
+  };
+  const add = document.createElement('button');
+  add.type = 'button';
+  add.textContent = 'Add variable';
+  add.addEventListener('click', () => { rows.push({ key: '', value: '' }); render(); write(); });
+  render();
+  container.append(list, add);
+  return container;
+}
+
+/* --- models table editor --- */
+
+const MODEL_PROTOCOLS = ['openai-completions', 'openai-responses', 'anthropic-messages'];
+
+function buildModelsTable(entry, prefix) {
+  const container = document.createElement('div');
+  let rows = Array.isArray(entry.models) ? entry.models.filter(m => m && typeof m === 'object').map(m => ({ ...m })) : [];
+  const table = document.createElement('table');
+  table.className = 'models-table';
+  const thead = document.createElement('thead');
+  thead.innerHTML = '<tr><th>id *</th><th>name</th><th>protocol</th><th>context_window</th><th>max_output_tokens</th><th>reasoning</th><th>supports_developer_role</th><th></th></tr>';
+  table.append(thead);
+  const tbody = document.createElement('tbody');
+  table.append(tbody);
+  const write = () => {
+    const cleaned = rows
+      .map(r => {
+        const out = { ...r };
+        for (const k of Object.keys(out)) {
+          if (out[k] === '' || out[k] === undefined) delete out[k];
+        }
+        if (typeof out.id === 'string') out.id = out.id.trim();
+        return out;
+      })
+      .filter(r => Object.keys(r).length > 0);
+    if (cleaned.length) nestedSet(entry, 'models', cleaned);
+    else nestedDelete(entry, 'models');
+  };
+  const triCell = (row, key) => {
+    const td = document.createElement('td');
+    let state = row[key] === true ? 'true' : row[key] === false ? 'false' : 'unset';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    const apply = () => { input.indeterminate = state === 'unset'; input.checked = state === 'true'; };
+    input.addEventListener('click', () => {
+      state = state === 'unset' ? 'true' : state === 'true' ? 'false' : 'unset';
+      apply();
+      if (state === 'unset') delete row[key]; else row[key] = state === 'true';
+      write();
+    });
+    apply();
+    td.append(input);
+    return td;
+  };
+  const textCell = (row, key, placeholder, width) => {
+    const td = document.createElement('td');
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.placeholder = placeholder || '';
+    input.autocomplete = 'off';
+    if (row[key] !== undefined) input.value = String(row[key]);
+    input.addEventListener('input', () => {
+      const v = input.value.trim();
+      if (v === '') delete row[key]; else row[key] = v;
+      write();
+    });
+    td.append(input);
+    return td;
+  };
+  const protocolCell = (row) => {
+    const td = document.createElement('td');
+    const select = document.createElement('select');
+    const unset = document.createElement('option');
+    unset.value = '';
+    unset.textContent = '(inherit)';
+    select.append(unset);
+    for (const p of MODEL_PROTOCOLS) {
+      const opt = document.createElement('option');
+      opt.value = p;
+      opt.textContent = p;
+      select.append(opt);
+    }
+    select.value = typeof row.protocol === 'string' ? row.protocol : '';
+    select.addEventListener('change', () => {
+      if (select.value === '') delete row.protocol; else row.protocol = select.value;
+      write();
+    });
+    td.append(select);
+    return td;
+  };
+  const render = () => {
+    tbody.textContent = '';
+    rows.forEach((row, index) => {
+      const tr = document.createElement('tr');
+      tr.dataset.modelIndex = String(index);
+      const idCell = textCell(row, 'id', 'model-id');
+      const removeCell = document.createElement('td');
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = '×';
+      remove.className = 'danger';
+      remove.addEventListener('click', () => { rows.splice(index, 1); write(); render(); });
+      removeCell.append(remove);
+      tr.append(idCell, textCell(row, 'name', 'display name'), protocolCell(row),
+        textCell(row, 'context_window', 'e.g. 64k'), textCell(row, 'max_output_tokens', 'e.g. 4k'),
+        triCell(row, 'reasoning'), triCell(row, 'supports_developer_role'), removeCell);
+      tbody.append(tr);
+    });
+  };
+  const add = document.createElement('button');
+  add.type = 'button';
+  add.textContent = 'Add model';
+  add.addEventListener('click', () => { rows.push({ id: '' }); render(); });
+  render();
+  container.append(table, add);
+  return container;
+}
+
+/* --- collections rendering --- */
+
+function collectionConfig(collection) {
+  return nestedGet(settingsState.config, collection.prefix) || {};
+}
+
+function renderCollectionSection(collection) {
+  const section = document.createElement('details');
+  section.className = 'collection';
+  section.open = collection.kind === 'inference_profiles';
+  const summary = document.createElement('summary');
+  const titleText = document.createElement('span');
+  titleText.textContent = collection.title;
+  const entries = collectionConfig(collection);
+  const count = document.createElement('span');
+  count.className = 'muted collection-count';
+  const n = Object.keys(entries).length;
+  count.textContent = ` (${n})`;
+  count.dataset.count = String(n);
+  summary.append(titleText, count);
+  section.append(summary);
+  const body = document.createElement('div');
+  body.className = 'collection-body';
+  section.append(body);
+
+  for (const name of Object.keys(entries)) {
+    body.append(renderCollectionEntry(collection, name, entries[name]));
+  }
+
+  const addRow = document.createElement('div');
+  addRow.className = 'entry-head';
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.placeholder = collection.kind === 'cloud_providers' ? 'provider id' : 'profile name';
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  const addBtn = document.createElement('button');
+  addBtn.type = 'button';
+  addBtn.textContent = collection.kind === 'cloud_providers' ? 'Add provider' : 'Add profile';
+  const addErr = document.createElement('div');
+  addErr.className = 'field-error';
+  addBtn.addEventListener('click', () => {
+    const name = input.value.trim();
+    const err = validateCollectionName(collection, name, Object.keys(collectionConfig(collection)));
+    addErr.textContent = err || '';
+    if (err) return;
+    nestedSet(settingsState.config, `${collection.prefix}.${name}`, {});
+    input.value = '';
+    rerenderCollections();
+  });
+  addRow.append(input, addBtn);
+  body.append(addRow, addErr);
+  return section;
+}
+
+function validateCollectionName(collection, name, existing) {
+  const re = collection.kind === 'cloud_providers' ? PROVIDER_ID_RE : PROFILE_NAME_RE;
+  if (!name) return 'name must not be empty';
+  if (!re.test(name)) return collection.kind === 'cloud_providers'
+    ? "id must contain only letters, digits, '_' or '-'"
+    : 'name must be alphanumeric/underscore and not \'default\' or \'active\'';
+  if (collection.kind !== 'cloud_providers' && (name === 'default' || name === 'active')) {
+    return "name must not be 'default' or 'active'";
+  }
+  if (existing.includes(name)) return `${name} already exists`;
+  return null;
+}
+
+function renderCollectionEntry(collection, name, entry) {
+  const wrap = document.createElement('div');
+  wrap.className = 'entry';
+  wrap.dataset.key = `${collection.prefix}.${name}`;
+  const head = document.createElement('div');
+  head.className = 'entry-head';
+  const title = document.createElement('span');
+  title.className = 'entry-title';
+  if (collection.kind === 'inference_profiles') {
+    const model = nestedGet(entry, 'model');
+    title.textContent = typeof model === 'string' && model ? model : '(unset model)';
+  } else if (collection.kind === 'sandbox_profiles') {
+    title.textContent = name;
+  } else {
+    const providerName = nestedGet(entry, 'name');
+    title.textContent = typeof providerName === 'string' && providerName ? `${name} · ${providerName}` : name;
+  }
+  const spacer = document.createElement('div');
+  spacer.className = 'spacer';
+  const removeWrap = document.createElement('span');
+  const removeBtn = document.createElement('button');
+  removeBtn.type = 'button';
+  removeBtn.className = 'danger';
+  removeBtn.textContent = 'Remove';
+  removeBtn.addEventListener('click', () => {
+    removeWrap.textContent = '';
+    const confirm = document.createElement('span');
+    confirm.className = 'confirm-remove';
+    const q = document.createElement('span');
+    q.textContent = `Remove ${name}?`;
+    const yes = document.createElement('button');
+    yes.type = 'button'; yes.className = 'danger'; yes.textContent = 'Remove';
+    const no = document.createElement('button');
+    no.type = 'button'; no.textContent = 'Keep';
+    yes.addEventListener('click', () => {
+      nestedDelete(settingsState.config, `${collection.prefix}.${name}`);
+      rerenderCollections();
+    });
+    no.addEventListener('click', () => { removeWrap.textContent = ''; removeWrap.append(removeBtn); });
+    confirm.append(q, yes, no);
+    removeWrap.append(confirm);
+  });
+  removeWrap.append(removeBtn);
+  head.append(title, spacer, removeWrap);
+  wrap.append(head);
+
+  for (const member of collection.members) {
+    if (member.widget === 'readonly') continue;
+    if (member.widget === 'volume_list') {
+      const key = `${collection.prefix}.${name}.volume`;
+      const row = document.createElement('div');
+      row.className = 'member-row';
+      row.dataset.key = key;
+      const label = document.createElement('label');
+      label.textContent = 'Volume';
+      const controlWrap = document.createElement('div');
+      controlWrap.append(buildSimpleListRows(entry, 'volume', '/path[:ro]'));
+      const err = document.createElement('div');
+      err.className = 'field-error';
+      row.append(label, controlWrap, err);
+      wrap.append(row);
+      continue;
+    }
+    if (member.widget === 'env_map') {
+      const key = `${collection.prefix}.${name}.environment`;
+      const row = document.createElement('div');
+      row.className = 'member-row';
+      row.dataset.key = key;
+      const label = document.createElement('label');
+      label.textContent = 'Environment';
+      const controlWrap = document.createElement('div');
+      controlWrap.append(buildEnvironmentRows(entry));
+      const err = document.createElement('div');
+      err.className = 'field-error';
+      row.append(label, controlWrap, err);
+      wrap.append(row);
+      continue;
+    }
+    if (member.widget === 'models_table') {
+      const key = `${collection.prefix}.${name}.models`;
+      const row = document.createElement('div');
+      row.className = 'member-row';
+      row.dataset.key = key;
+      const label = document.createElement('label');
+      label.textContent = 'Models';
+      const controlWrap = document.createElement('div');
+      controlWrap.append(buildModelsTable(entry, `${collection.prefix}.${name}.models`));
+      const err = document.createElement('div');
+      err.className = 'field-error';
+      row.append(label, controlWrap, err);
+      wrap.append(row);
+      continue;
+    }
+    const { row } = makeMemberRow(member, entry, `${collection.prefix}.${name}`);
+    wrap.append(row);
+  }
+  return wrap;
+}
+
+function rerenderCollections() {
+  const panel = settingsPanels.querySelector('#panel-profiles');
+  if (!panel) return;
+  panel.textContent = '';
+  for (const collection of settingsState.schema.collections) {
+    panel.append(renderCollectionSection(collection));
+  }
+}
+
+function renderProfilesPanel(schema) {
+  const panel = document.createElement('div');
+  panel.className = 'settings-panel';
+  panel.id = 'panel-profiles';
+  panel.setAttribute('role', 'tabpanel');
+  for (const collection of schema.collections) {
+    panel.append(renderCollectionSection(collection));
+  }
+  return panel;
+}
+
+/* --- custom keys tab --- */
+
+function managedPrefixes() {
+  return settingsState.schema.collections.map(c => c.prefix);
+}
+
+function managedKeys() {
+  const keys = new Set();
+  for (const group of settingsState.schema.groups) for (const f of group.fields) keys.add(f.key);
+  for (const prefix of managedPrefixes()) keys.add(prefix);
+  return keys;
+}
+
+function validateCustomKeyClient(key) {
+  const k = key.trim();
+  if (!k) return 'key must not be empty';
+  if (k.split('.').some(p => !p)) return 'key segments must not be empty';
+  const managed = managedKeys();
+  if (managed.has(k)) return 'key is already managed by Arkai; edit it in its group instead';
+  for (const prefix of managedPrefixes()) {
+    if (k.startsWith(prefix + '.')) return 'keys inside a profile are added from the profile editor';
+  }
+  for (const m of managed) {
+    if (m.startsWith(k + '.')) return 'key is a prefix of a managed key; edit the group instead';
+  }
+  return null;
+}
+
+function renderCustomPanel() {
+  const panel = document.createElement('div');
+  panel.className = 'settings-panel';
+  panel.id = 'panel-custom';
+  panel.setAttribute('role', 'tabpanel');
+  const intro = document.createElement('p');
+  intro.className = 'muted';
+  intro.textContent = 'Keys below are not managed by Arkai; values are YAML. Invalid YAML blocks save.';
+  panel.append(intro);
+  const listEl = document.createElement('div');
+  listEl.className = 'custom-list';
+  panel.append(listEl);
+
+  const renderRows = () => {
+    listEl.textContent = '';
+    settingsState.custom.forEach((entry, index) => {
+      const row = document.createElement('div');
+      row.className = 'custom-row';
+      row.dataset.key = entry.key;
+      const keyInput = document.createElement('input');
+      keyInput.type = 'text';
+      keyInput.value = entry.key;
+      keyInput.readOnly = true;
+      keyInput.className = 'monospace';
+      const textarea = document.createElement('textarea');
+      textarea.rows = 2;
+      textarea.value = entry.yaml;
+      textarea.spellcheck = false;
+      textarea.addEventListener('input', () => { settingsState.custom[index].yaml = textarea.value; });
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = '×';
+      remove.className = 'danger';
+      remove.addEventListener('click', () => { settingsState.custom.splice(index, 1); renderRows(); });
+      row.append(keyInput, textarea, remove);
+      listEl.append(row);
+    });
+  };
+  renderRows();
+
+  const addRow = document.createElement('div');
+  addRow.className = 'entry-head';
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.placeholder = 'dotted.key';
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  const addBtn = document.createElement('button');
+  addBtn.type = 'button';
+  addBtn.textContent = 'Add';
+  const addErr = document.createElement('div');
+  addErr.className = 'field-error';
+  addBtn.addEventListener('click', () => {
+    const key = input.value.trim();
+    const problem = validateCustomKeyClient(key);
+    addErr.textContent = problem || '';
+    if (problem) return;
+    settingsState.custom.push({ key, yaml: '' });
+    input.value = '';
+    renderRows();
+  });
+  addRow.append(input, addBtn);
+  panel.append(addRow, addErr);
+  return panel;
+}
+
+/* --- open / fetch --- */
+
+function openSettings() {
+  apiCall('/api/global-config', { method: 'GET' }).then(({ res, body }) => {
+    settingsPanels.textContent = '';
+    settingsTabs.textContent = '';
+    settingsErrors.hidden = true;
+    if (res.status === 200 && body && body.schema) {
+      settingsState = {
+        hash: body.hash,
+        config: structuredCloneSafe(body.config),
+        custom: Array.isArray(body.custom_keys) ? body.custom_keys.map(e => ({ key: e.key, yaml: e.yaml })) : [],
+        schema: body.schema,
+        path: body.path,
+        tab: null,
+      };
+      settingsPath.textContent = body.path || '';
+      setBanner(null);
+      settingsSave.disabled = false;
+      renderSettingsDialog();
+      settingsDialog.showModal();
+      activateTab(settingsTabs.querySelector('.settings-tab')?.dataset.tab || 'Agent');
+      return;
+    }
+    if (res.status === 422 && body) {
+      settingsState = null;
+      settingsPath.textContent = (body.path) || '';
+      setBanner(body.error || 'The global configuration file could not be loaded.', true);
+      settingsSave.disabled = true;
+      settingsDialog.showModal();
+      return;
+    }
+    settingsState = null;
+    settingsPath.textContent = '';
+    setBanner((body && body.error) || `failed to load global configuration (${res.status})`, true);
+    settingsSave.disabled = true;
+    settingsDialog.showModal();
+  }).catch(err => {
+    settingsState = null;
+    setBanner(`failed to load global configuration: ${err}`, true);
+    settingsSave.disabled = true;
+    settingsDialog.showModal();
+  });
+}
+
+function renderSettingsDialog() {
+  settingsPanels.textContent = '';
+  renderTabs(settingsState.schema);
+  for (const group of settingsState.schema.groups) {
+    settingsPanels.append(renderGroupPanel(group));
+  }
+  settingsPanels.append(renderProfilesPanel(settingsState.schema));
+  settingsPanels.append(renderCustomPanel());
+}
+
+async function apiCall(path, options) {
+  options = options || {};
+  const res = await fetch(api(path), options);
+  let body = null;
+  try { body = await res.json(); } catch (_) { /* no body */ }
+  return { res, body };
+}
+
+/* --- validation --- */
+
+const CONTEXT_RE = /^[0-9]+[km]?$/i;
+
+function fieldRowError(row, message) {
+  const err = row.querySelector('.field-error');
+  const ctrl = row.querySelector('input, select, textarea');
+  if (err) err.textContent = message;
+  if (ctrl) ctrl.classList.add('invalid');
+}
+
+function validateSettingsClient() {
+  const errors = [];
+  for (const row of settingsPanels.querySelectorAll('.field-row[data-key], .member-row[data-key]')) {
+    const key = row.dataset.key;
+    const field = fieldForRow(key, row);
+    const ctrl = row.querySelector('input, select, textarea');
+    if (!ctrl) continue;
+    const message = validateControl(field, ctrl, key, row);
+    if (message) {
+      fieldRowError(row, message);
+      errors.push({ key, message });
+    }
+  }
+  // members of collections: required model + float bounds + models table ids
+  for (const [prefix, profiles] of Object.entries({ p: nestedGet(settingsState.config, 'inference.profiles') || {} })) {
+    for (const [name, entry] of Object.entries(profiles)) {
+      const model = nestedGet(entry, 'model');
+      if (typeof model !== 'string' || !model.trim()) {
+        errors.push({ key: `inference.profiles.${name}.model`, message: 'model is required' });
+        markRowInvalid(`inference.profiles.${name}.model`, 'model is required');
+      }
+      for (const setting of ['temperature', 'top_p', 'top_k', 'min_p', 'presence_penalty', 'frequency_penalty', 'repetition_penalty']) {
+        const v = nestedGet(entry, setting);
+        if (v === undefined) continue;
+        if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) {
+          errors.push({ key: `inference.profiles.${name}.${setting}`, message: 'must be a number >= 0' });
+          markRowInvalid(`inference.profiles.${name}.${setting}`, 'must be a number >= 0');
+        }
+      }
+    }
+  }
+  for (const [name, entry] of Object.entries(nestedGet(settingsState.config, 'sandbox.profiles') || {})) {
+    for (const [member, min] of Object.entries(INT_MEMBER_MIN)) {
+      const v = nestedGet(entry, member);
+      if (v === undefined) continue;
+      if (!Number.isInteger(v) || v < min) {
+        errors.push({ key: `sandbox.profiles.${name}.${member}`, message: `must be an integer >= ${min}` });
+        markRowInvalid(`sandbox.profiles.${name}.${member}`, `must be an integer >= ${min}`);
+      }
+    }
+    const vol = nestedGet(entry, 'volume');
+    if (vol !== undefined) {
+      if (!Array.isArray(vol) || vol.some(v => typeof v !== 'string' || !VOLUME_RE.test(v))) {
+        errors.push({ key: `sandbox.profiles.${name}.volume`, message: 'entries must match /path[:ro]' });
+        markRowInvalid(`sandbox.profiles.${name}.volume`, 'entries must match /path[:ro]');
+      }
+    }
+    const env = nestedGet(entry, 'environment');
+    if (env !== undefined) {
+      if (typeof env !== 'object' || env === null || Array.isArray(env)) {
+        errors.push({ key: `sandbox.profiles.${name}.environment`, message: 'must be KEY=VALUE pairs' });
+        markRowInvalid(`sandbox.profiles.${name}.environment`, 'must be KEY=VALUE pairs');
+      } else {
+        for (const k of Object.keys(env)) {
+          if (!ENV_NAME_RE.test(k)) {
+            errors.push({ key: `sandbox.profiles.${name}.environment`, message: `invalid environment key ${k}` });
+            markRowInvalid(`sandbox.profiles.${name}.environment`, `invalid environment key ${k}`);
+            break;
+          }
+        }
+      }
+    }
+  }
+  for (const [id, provider] of Object.entries(nestedGet(settingsState.config, 'agent.cloud.custom.providers') || {})) {
+    const baseErr = !PROVIDER_ID_RE.test(id) ? "id must contain only letters, digits, '_' or '-'" : null;
+    if (baseErr) errors.push({ key: `agent.cloud.custom.providers.${id}`, message: baseErr });
+    const protocol = nestedGet(provider, 'protocol');
+    if (protocol !== undefined && !MODEL_PROTOCOLS.includes(protocol)) {
+      errors.push({ key: `agent.cloud.custom.providers.${id}.protocol`, message: 'unsupported protocol' });
+    }
+    const discover = nestedGet(provider, 'discover_models');
+    if (discover !== undefined && typeof discover !== 'boolean') {
+      errors.push({ key: `agent.cloud.custom.providers.${id}.discover_models`, message: 'must be a boolean' });
+      markRowInvalid(`agent.cloud.custom.providers.${id}.discover_models`, 'must be a boolean');
+    }
+    const apiKey = nestedGet(provider, 'api_key');
+    const apiErr = validateApiKeyClient(apiKey);
+    if (apiErr) {
+      errors.push({ key: `agent.cloud.custom.providers.${id}.api_key`, message: apiErr });
+      markRowInvalid(`agent.cloud.custom.providers.${id}.api_key`, apiErr);
+    }
+    const models = nestedGet(provider, 'models');
+    if (models !== undefined) {
+      if (!Array.isArray(models)) {
+        errors.push({ key: `agent.cloud.custom.providers.${id}.models`, message: 'must be a list' });
+      } else {
+        const seen = new Set();
+        models.forEach((m, i) => {
+          const idm = m && typeof m.id === 'string' ? m.id.trim() : '';
+          if (!idm) errors.push({ key: `agent.cloud.custom.providers.${id}.models`, message: `models[${i}].id is required` });
+          else if (seen.has(idm)) errors.push({ key: `agent.cloud.custom.providers.${id}.models`, message: `duplicate model id ${idm}` });
+          seen.add(idm);
+          if (m && m.context_window !== undefined && !CONTEXT_RE.test(String(m.context_window)) && !Number.isInteger(m.context_window)) {
+            errors.push({ key: `agent.cloud.custom.providers.${id}.models`, message: `models[${i}].context_window must be a token size` });
+          }
+          if (m && m.max_output_tokens !== undefined && !CONTEXT_RE.test(String(m.max_output_tokens)) && !Number.isInteger(m.max_output_tokens)) {
+            errors.push({ key: `agent.cloud.custom.providers.${id}.models`, message: `models[${i}].max_output_tokens must be a token size` });
+          }
+          if (m && m.protocol !== undefined && !MODEL_PROTOCOLS.includes(m.protocol)) {
+            errors.push({ key: `agent.cloud.custom.providers.${id}.models`, message: `models[${i}].protocol must be one of the supported protocols` });
+          }
+        });
+      }
+    }
+  }
+  const rootApiKey = nestedGet(settingsState.config, 'agent.cloud.custom.api_key');
+  const rootApiErr = validateApiKeyClient(rootApiKey);
+  if (rootApiErr) {
+    errors.push({ key: 'agent.cloud.custom.api_key', message: rootApiErr });
+    markRowInvalid('agent.cloud.custom.api_key', rootApiErr);
+  }
+  for (const entry of settingsState.custom) {
+    if (!entry.key.trim()) errors.push({ key: 'custom_keys', message: 'custom key must not be empty' });
+  }
+  return errors;
+}
+
+function validateApiKeyClient(apiKey) {
+  if (apiKey === undefined) return null;
+  if (typeof apiKey !== 'object' || apiKey === null || Array.isArray(apiKey)) return 'api_key must be an object';
+  if (apiKey.source === 'environment') {
+    if (!ENV_NAME_RE.test(apiKey.name || '')) return 'environment name must match /^[A-Za-z_][A-Za-z0-9_]*$/';
+    return null;
+  }
+  if (apiKey.source === 'keychain') {
+    if (!(typeof apiKey.service === 'string' && apiKey.service.trim())) return 'keychain service must be non-empty';
+    if (!(typeof apiKey.account === 'string' && apiKey.account.trim())) return 'keychain account must be non-empty';
+    return null;
+  }
+  return "api_key.source must be 'environment' or 'keychain'";
+}
+
+function fieldForRow(key, row) {
+  const inMemberRow = row.classList.contains('member-row');
+  if (inMemberRow) {
+    // member rows: prefix.member -> find collection by prefix
+    for (const c of settingsState.schema.collections) {
+      if (key.startsWith(c.prefix + '.')) {
+        const memberKey = key.slice(c.prefix.length + 2).split('.').pop();
+        for (const m of c.members) if (m.key === memberKey) return m;
+      }
+    }
+    return null;
+  }
+  for (const group of settingsState.schema.groups) {
+    for (const f of group.fields) if (f.key === key) return f;
+  }
+  return null;
+}
+
+function validateControl(field, ctrl, key, row) {
+  if (!field) return null;
+  if (field.widget === 'int' || field.widget === 'float') {
+    const v = ctrl.value.trim();
+    if (v === '') return null; // unset
+    const re = field.widget === 'int' ? INT_RE : FLOAT_RE;
+    if (!re.test(v)) return field.widget === 'int' ? 'must be an integer' : 'must be a number';
+    const parsed = field.widget === 'int' ? parseInt(v, 10) : parseFloat(v);
+    if (!Number.isFinite(parsed)) return 'must be a number';
+    if (field.minimum !== null && field.minimum !== undefined && parsed < field.minimum) return `must be >= ${field.minimum}`;
+    if (field.maximum !== null && field.maximum !== undefined && parsed > field.maximum) return `must be <= ${field.maximum}`;
+    return null;
+  }
+  if (field.widget === 'context') {
+    const v = ctrl.value.trim();
+    if (v === '') return null;
+    if (!CONTEXT_RE.test(v)) return 'must be a positive integer or k/m size';
+    return null;
+  }
+  if (field.widget === 'api_key') {
+    const raw = nestedGet(settingsState.config, key);
+    return validateApiKeyClient(raw);
+  }
+  if (field.widget === 'string_list') {
+    const raw = nestedGet(settingsState.config, key);
+    if (raw === undefined) return null;
+    if (!Array.isArray(raw)) return 'must be a list of strings';
+    if (raw.some(v => typeof v !== 'string' || !v.trim())) return 'entries must be non-empty strings';
+    return null;
+  }
+  return null;
+}
+
+function markRowInvalid(key, message) {
+  const row = settingsPanels.querySelector(`[data-key="${CSS.escape(key)}"]`);
+  if (!row) return;
+  const err = row.querySelector('.field-error');
+  const ctrl = row.querySelector('input, select, textarea');
+  if (err) err.textContent = message;
+  if (ctrl) ctrl.classList.add('invalid');
+}
+
+/* --- save flow --- */
+
+settingsForm.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  if (!settingsState) return;
+  clearFieldErrors();
+  const errors = validateSettingsClient();
+  setErrorsSummary(errors);
+  if (errors.length) {
+    const first = errors[0];
+    markRowInvalid(first.key, first.message);
+    focusFirstError();
+    return;
+  }
+  // drop entries with empty yaml (meaning: delete the key)
+  const customKeys = settingsState.custom
+    .map(e => ({ key: e.key.trim(), yaml: e.yaml }))
+    .filter(e => e.yaml.trim() !== '');
+  const payload = { hash: settingsState.hash, config: settingsState.config, custom_keys: customKeys };
+  settingsSave.disabled = true;
+  try {
+    const { res, body } = await apiCall('/api/global-config', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (res.status === 200) {
+      settingsDialog.close();
+      settingsState = null;
+      showToast('Global configuration saved');
+      return;
+    }
+    settingsSave.disabled = false;
+    if (res.status === 409) {
+      setBanner('The file changed on disk since you opened this dialog. Save refused.', true, true);
+      return;
+    }
+    if (res.status === 422 && body) {
+      const errs = Array.isArray(body.errors) ? body.errors : [{ key: '', message: body.error || 'save refused' }];
+      setErrorsSummary(errs);
+      for (const e of errs) {
+        if (!e.key) continue;
+        if (setFieldError(e.key, e.message)) continue;
+        // indexed model keys: strip [i].member suffix to land on the models row
+        const modelsRow = e.key.replace(/\[\d+\](\.[^.]+)?$/, '');
+        setFieldError(modelsRow, e.message);
+      }
+      focusFirstError();
+      return;
+    }
+    setBanner((body && body.error) || `failed to save global configuration (${res.status})`, true);
+  } catch (err) {
+    settingsSave.disabled = false;
+    setBanner(`failed to save global configuration: ${err}`, true);
+  }
+});
+
+settingsCancel.addEventListener('click', () => { settingsDialog.close(); settingsState = null; });
+settingsClose.addEventListener('click', () => { settingsDialog.close(); settingsState = null; });
+settingsDialog.addEventListener('close', () => { settingsState = null; });
+settingsBtn.addEventListener('click', () => openSettings());

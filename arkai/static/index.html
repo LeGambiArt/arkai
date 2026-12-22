@@ -12,6 +12,7 @@
   <h1>Arkai GUI</h1>
   <div class="spacer"></div>
   <span id="conn" class="conn conn-ok">connected</span>
+  <button id="settings-btn">Settings</button>
   <button id="new-session-btn" class="primary">New session</button>
 </header>
 <main id="tiles"></main>
@@ -39,6 +40,26 @@
   </form>
 </dialog>
 
+<dialog id="settings-dialog" class="settings-modal">
+  <form method="dialog" id="settings-form">
+    <div class="settings-head">
+      <h2>Global configuration</h2>
+      <div class="spacer"></div>
+      <button type="button" id="settings-close" aria-label="Close">×</button>
+    </div>
+    <div class="settings-path muted" id="settings-path"></div>
+    <div class="settings-banner" id="settings-banner" hidden></div>
+    <div class="settings-tabs" id="settings-tabs" role="tablist"></div>
+    <div class="settings-panels" id="settings-panels"></div>
+    <div class="settings-foot">
+      <div class="settings-errors" id="settings-errors" hidden></div>
+      <div class="spacer"></div>
+      <button type="button" id="settings-cancel">Cancel</button>
+      <button type="submit" id="settings-save" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
 <template id="tile-template">
   <section class="tile">
     <div class="tile-bar">
@@ -52,6 +73,7 @@
   </section>
 </template>
 
+<div id="toast" class="toast" hidden></div>
 <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js"></script>
 <script src="/static/app.js"></script>

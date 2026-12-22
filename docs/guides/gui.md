@@ -74,6 +74,24 @@ automatic layout; dock state is kept in memory only and is lost on page
 reload. For example, docking one tile to the left edge leaves the other
 tiles tiling the right half.
 
+## Editing the global configuration
+
+The "Settings" button in the top bar (next to "New session") opens a
+tabbed dialog for the **global (user-scope) configuration** — the YAML
+file the `arkai` CLI treats as its user layer (`$XDG_CONFIG_HOME/arkai/arkai.yaml`,
+or `~/.config/arkai/arkai.yaml` when `XDG_CONFIG_HOME` is unset). It edits
+the same fields as `arkai config edit --global`, creates and removes
+whole `inference.profiles`, `sandbox.profiles`, and
+`agent.cloud.custom.providers` sets, and lets you edit unmanaged ("custom")
+keys as raw YAML in the "Custom keys" tab. Values shown are the effective
+values (built-in defaults merged with your user file); emptying a field or
+choosing "(unset)" deletes that key from the file. Nothing is written until
+you press **Save**; **Cancel** discards all edits. Save re-validates every
+field and the merged configuration, detects out-of-band edits to the file
+(via a semantic hash; conflicts refuse the save and offer a Reload), and
+rejects anything invalid with inline errors. The project-scope `.arkai.yaml`
+is neither read nor written by this dialog.
+
 ## Configuration
 
 See the `server.*` keys in the
