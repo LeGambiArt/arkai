@@ -202,3 +202,81 @@ def step_run_arkai_server(context, cmd):
         sys.stderr = old_stderr
         context.stdout = stdout_capture.getvalue()
         context.stderr = stderr_capture.getvalue()
+
+
+@given("the GUI server is running with cached cloud credentials")  # ty: ignore[call-non-callable]
+def step_cached_cloud_credentials(context):
+    """Mock a running GUI server with a populated credential cache."""
+    context.cached_credentials = True
+    context.forget_calls = []
+
+    def fake_clear():
+        context.forget_calls.append("clear")
+        context.cached_credentials = False
+        return 2
+
+    context.cache_clear_patch = patch.object(
+        server_module._CREDENTIAL_CACHE, "clear", side_effect=fake_clear
+    )
+    context.cache_clear_patch.start()
+
+
+@when("I POST /api/credentials/forget")  # ty: ignore[call-non-callable]
+def step_credentials_forget(context):
+    """Invoke the forget endpoint handler directly (no HTTP transport)."""
+    from arkai import credential_cache
+
+    context.forget_response = credential_cache.forget(server_module._CREDENTIAL_CACHE)
+
+
+@then("the cache is cleared")  # ty: ignore[call-non-callable]
+def step_cache_cleared(context):
+    assert context.forget_response == {"cleared": 2}
+    assert context.forget_calls == ["clear"]
+    assert context.cached_credentials is False
+    context.cache_clear_patch.stop()
+
+
+@given("starting a session with an unreadable keychain credential")  # ty: ignore[call-non-callable]
+def step_unreadable_keychain_credential(context):
+    """Mock a session start whose keychain resolution fails before fork."""
+    context.fork_called = False
+
+    def fake_forkpty():
+        context.fork_called = True
+        raise AssertionError("forkpty must not be called when credential resolution fails")
+
+    context.validate_patch = patch.object(
+        server_module, "_validate_project", return_value="/Home/User/project"
+    )
+    context.validate_patch.start()
+    context.fork_patch = patch("os.forkpty", side_effect=fake_forkpty)
+    context.fork_patch.start()
+    context.bindings_patch = patch.object(
+        server_module,
+        "_session_credential_bindings",
+        side_effect=RuntimeError("no keychain entry for provider 'gw'"),
+    )
+    context.bindings_patch.start()
+
+
+@when("I attempt to start a session")  # ty: ignore[call-non-callable]
+def step_attempt_start_session(context):
+    try:
+        server_module.MANAGER.create_session(
+            project="/Home/User/project", agent="opencode", name=""
+        )
+        context.create_error = None
+    except RuntimeError as exc:
+        context.create_error = str(exc)
+    finally:
+        context.fork_patch.stop()
+        context.bindings_patch.stop()
+        context.validate_patch.stop()
+    context.stderr = context.create_error or ""
+    context.stdout = ""
+
+
+@then("forkpty is not called")  # ty: ignore[call-non-callable]
+def step_forkpty_not_called(context):
+    assert context.fork_called is False

@@ -104,6 +104,7 @@ server: {} # Default mapping; replace {} with entries from the commented block t
 #   port: 8765 # Default GUI server port (1024-65535).
 #   token: null # Default: random per start; set a string to pin it. Stored plaintext in the config and in the server state file; printed by `arkai status`. Characters restricted to `[A-Za-z0-9._~-]`; other values fail `arkai server start` and `arkai config validate`.
 #   open_browser: true # Default; set false to not open a browser tab on start.
+#   cache_credentials: true # Default: cache keychain-resolved cloud API keys in the GUI server's memory for this run only; false to disable (prompt per session) and to ignore cached entries.
 
 sandbox: {} # Default mapping; replace {} with entries from the commented block to override.
 # sandbox:

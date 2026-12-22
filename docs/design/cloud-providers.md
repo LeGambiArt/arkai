@@ -46,7 +46,9 @@ supplied to sandbox-aware adapters for network policy. API keys are
 resolved on the host; they are not exposed to the sandbox as a general
 host keychain. Keychain bundle contents and resolved API keys are never
 written to a plaintext cache or logged; the per-launch environment is
-cleared when the agent exits. On macOS, Codex is granted native keychain
+cleared when the agent exits. The GUI server may additionally cache
+resolved keys in process memory for its lifetime (cleared on restart or
+its forget action); the never-written-to-disk boundary is unchanged. On macOS, Codex is granted native keychain
 access only when no API key is already supplied through the environment.
 
 Provider launch configuration is staged using the agent's native

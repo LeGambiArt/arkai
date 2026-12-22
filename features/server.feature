@@ -76,3 +76,14 @@ Feature: Arkai GUI Server Lifecycle
     When I run "arkai server status"
     Then the exit code is 0
     And the output contains "Server: stopped"
+
+  Scenario: Forget cached credentials clears the cache
+    Given the GUI server is running with cached cloud credentials
+    When I POST /api/credentials/forget
+    Then the cache is cleared
+
+  Scenario: Start session answers 400 when a keychain credential cannot be read
+    Given starting a session with an unreadable keychain credential
+    When I attempt to start a session
+    Then the error contains "gw"
+    And forkpty is not called

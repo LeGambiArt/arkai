@@ -38,6 +38,7 @@ DEFAULTS = {
         "port": 8765,
         "token": None,
         "open_browser": True,
+        "cache_credentials": True,
     },
     "sandbox": {
         "enabled": True,
@@ -309,6 +310,12 @@ def validate_config(
         server_open_browser = server_section.get("open_browser", True)
         if not isinstance(server_open_browser, bool):
             utils.error(f"server.open_browser must be a boolean, got {server_open_browser!r}")
+            valid = False
+        server_cache_credentials = server_section.get("cache_credentials", True)
+        if not isinstance(server_cache_credentials, bool):
+            utils.error(
+                f"server.cache_credentials must be a boolean, got {server_cache_credentials!r}"
+            )
             valid = False
         server_port = get_config_value(config, "server.port", 8765)
         if not isinstance(server_port, int) or isinstance(server_port, bool):

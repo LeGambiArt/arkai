@@ -111,6 +111,10 @@ def _clean_patches(context):
         "listdir_patch",
         "isdir_patch",
         "server_running_patch",
+        "cache_clear_patch",
+        "fork_patch",
+        "bindings_patch",
+        "validate_patch",
     ]
     for patch_name in patches_to_clean:
         if hasattr(context, patch_name):

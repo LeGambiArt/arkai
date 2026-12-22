@@ -157,6 +157,7 @@ again.
 | `server.enabled` | Set `false` to refuse `arkai server start`; defaults to `true`. |
 | `server.port` | GUI server port; defaults to `8765`. |
 | `server.token` | Optional fixed access token. Printed by `arkai status` and stored in plaintext in the config and in the server state file (`~/.local/state/arkai/server-<port>.state`, mode `0600`); treat it as a secret. Allowed characters: `[A-Za-z0-9._~-]+`. |
+| `server.cache_credentials` | Cache cloud-provider keychain credentials in the GUI server's memory for the lifetime of the process (never written to disk); defaults to `true`. Set `false` to prompt on every session. |
 | `sandbox.enabled` | Set `false` to launch agents without the arapuca sandbox; defaults to `true`. |
 | `sandbox.disable` | Legacy inverse of `sandbox.enabled`; `true` also disables the sandbox. |
 | `sandbox.path` | `arapuca` executable path. |

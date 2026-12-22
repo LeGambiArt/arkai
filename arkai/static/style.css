@@ -100,6 +100,16 @@ dialog input, dialog select {
   border-radius: 6px; font-size: 12px; min-height: 2.2em; white-space: pre-line;
 }
 .config-summary.error { color: var(--error); border-color: var(--error); }
+.credential-status {
+  display: flex; justify-content: space-between; align-items: center; gap: 10px;
+  margin: 6px 0 10px; font-size: 13px;
+}
+.credential-actions { display: flex; gap: 10px; }
+.linklike {
+  background: none; border: none; padding: 0; color: var(--accent);
+  font-size: 13px; cursor: pointer; text-decoration: underline;
+}
+.linklike:disabled { color: var(--muted); cursor: default; text-decoration: none; }
 .project-field { display: flex; gap: 8px; align-items: stretch; }
 .project-field input { flex: 1; min-width: 0; }
 .project-field button { white-space: nowrap; }
