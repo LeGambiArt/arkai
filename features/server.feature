@@ -20,6 +20,27 @@ Feature: Arkai GUI Server Lifecycle
     Then the exit code is 1
     And the error contains "server.port"
 
+  Scenario: Start server with invalid server.token fails
+    Given a valid .arkai.yaml file with server token "bad token"
+    And the server is not running
+    When I run "arkai server start --no-browser"
+    Then the exit code is 1
+    And the error contains "server.token"
+
+  Scenario: Start server with non-string server.token fails
+    Given a valid .arkai.yaml file with server token 123
+    And the server is not running
+    When I run "arkai server start --no-browser"
+    Then the exit code is 1
+    And the error contains "server.token"
+
+  Scenario: Start server with invalid --token fails
+    Given a valid .arkai.yaml file
+    And the server is not running
+    When I run "arkai server start --no-browser --token bad&token=x"
+    Then the exit code is 1
+    And the error contains "server.token"
+
   Scenario: Validate configuration with bad server.port fails
     Given a valid .arkai.yaml file with server port 1
     When I run "arkai config validate"

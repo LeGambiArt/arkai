@@ -32,6 +32,8 @@ It is also stored in plaintext in the server state file
 do not share `arkai status` output, and prefer the random per-start token
 over a pinned one. The token is the only authentication; anyone who can
 reach the port and knows the token can drive your agent sessions.
+Pinned tokens must match `[A-Za-z0-9._~-]+`; other values are rejected by
+`arkai server start` and `arkai config validate`.
 
 ## Requirements
 
