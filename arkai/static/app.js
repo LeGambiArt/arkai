@@ -27,6 +27,72 @@ function setActive(id) {
   activeId = id;
 }
 
+// Ctrl+Alt+Arrow is ours by definition (macOS swallows plain Ctrl+Arrow; GNOME
+// swallows Ctrl+Alt, see docs). Shift/Meta variants stay with xterm.
+function isNavCombo(e) {
+  return ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)
+    && e.ctrlKey && e.altKey && !e.shiftKey && !e.metaKey;
+}
+
+// Last pointer position in viewport CSS coordinates, refreshed by pointermove. We do NOT
+// use screenX/screenY here: their multi-monitor coordinate conventions differ across
+// browsers on macOS, and mixing them with Quartz coordinates teleported the pointer to
+// the wrong display. The warp translates the OS cursor by the same viewport delta, which
+// is convention-free. Scroll/resize invalidates the pointer→viewport mapping: without a
+// fresh pointermove we no longer know where the pointer is, so the warp is skipped
+// (keyboard focus still moves).
+let lastPointerPos = null;
+window.addEventListener('pointermove', (e) => { lastPointerPos = { x: e.clientX, y: e.clientY }; }, true);
+window.addEventListener('scroll', () => { lastPointerPos = null; }, true);
+window.addEventListener('resize', () => { lastPointerPos = null; });
+
+// Directional tile navigation: direction from top-left corners (per spec), nearest by
+// primary-axis distance with secondary-axis penalty; pointer warps to the new tile's center.
+const ARROW_DIRS = {
+  ArrowRight: { sign: 'x', primary: 1, secondary: 'y' },
+  ArrowLeft:  { sign: 'x', primary: -1, secondary: 'y' },
+  ArrowDown:  { sign: 'y', primary: 1, secondary: 'x' },
+  ArrowUp:    { sign: 'y', primary: -1, secondary: 'x' },
+};
+function navigateToTile(key) {
+  const cur = activeId ? sessions.get(activeId) : null;
+  const tiles = [...tilesEl.querySelectorAll('.tile')];
+  if (!cur || tiles.length < 2) return;
+  const curRect = cur.tile.getBoundingClientRect();
+  const d = ARROW_DIRS[key];
+  let best = null, bestScore = Infinity;
+  for (const tile of tiles) {
+    if (tile === cur.tile) continue;
+    const r = tile.getBoundingClientRect();
+    const primary = d.sign === 'x' ? r.left - curRect.left : r.top - curRect.top;
+    if (d.primary > 0 ? primary <= 1 : primary >= -1) continue; // must lie strictly in that direction
+    const secondary = d.sign === 'x' ? r.top - curRect.top : r.left - curRect.left;
+    const score = Math.abs(primary) + 2 * Math.abs(secondary);
+    if (score < bestScore) { bestScore = score; best = tile; } // strict < keeps DOM order on ties
+  }
+  if (!best) return; // grid edge: no-op (key already swallowed by preventDefault)
+  const id = best.dataset.sessionId;
+  setActive(id);
+  const entry = sessions.get(id);
+  if (entry && entry.term) entry.term.focus();
+  if (!lastPointerPos) return; // pointer position unknown (page hasn't seen it move): focus moved, pointer stays
+  // Warp the OS pointer to the target's center. Send a viewport-relative DELTA from the
+  // last known pointer position: translating by the same offset on every platform avoids
+  // relying on screenX/screenY conventions (they differ across browsers on macOS
+  // multi-monitor setups and were warping the pointer to the wrong display).
+  const r = best.getBoundingClientRect();
+  const center = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  const dx = center.x - lastPointerPos.x;
+  const dy = center.y - lastPointerPos.y;
+  fetch(api('/api/mouse/warp'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dx, dy, scale: window.devicePixelRatio || 1 }),
+  }).then((res) => {
+    if (res.ok) lastPointerPos = center;
+  }).catch(() => console.warn('mouse warp failed: pointer left in place'));
+}
+
 // Capture-phase delegation on the grid: runs before any target handler can
 // stopPropagation, covers mouse trips and keyboard focus alike.
 function tileIdFromEvent(e) {
@@ -167,7 +233,13 @@ window.addEventListener('pointercancel', (e) => {
 });
 
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && drag) endDrag(false);
+  if (e.key === 'Escape' && drag) { endDrag(false); return; }
+  if (!isNavCombo(e)) return;       // Ctrl+Alt only
+  if (drag) return;                 // never navigate mid-drag
+  if (dialog && dialog.open) return; // modal open: let native control handle it
+  e.preventDefault();               // swallow combo so nothing else sees it
+  e.stopPropagation();
+  navigateToTile(e.key);
 });
 
 function api(path) {
@@ -501,6 +573,9 @@ function createTile(session) {
   const fitAddon = new FitAddon.FitAddon();
   term.loadAddon(fitAddon);
   term.open(termHost);
+  // Decline our nav combo before xterm processes/cancels it, so the keydown
+  // reaches the window-level listener (xterm would otherwise stopPropagation).
+  term.attachCustomKeyEventHandler((e) => !(e.type === 'keydown' && isNavCombo(e)));
   try { fitAddon.fit(); } catch (_) { /* not laid out yet */ }
 
   const entry = { tile, term, fitAddon, status: 'running', eventSource: null, lastCols: term.cols, lastRows: term.rows };
