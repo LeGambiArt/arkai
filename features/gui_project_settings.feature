@@ -95,3 +95,23 @@ Feature: GUI project configuration editor
       {}
       """
     Then the project configuration save writes nothing
+
+  Scenario: An explicit delete removes all project overrides
+    Given a project config file exists with:
+      """
+      server:
+        port: 8765
+      """
+    When I save the project config with an explicit delete request and config:
+      """
+      {}
+      """
+    Then the project configuration save deletes the file
+
+  Scenario: An explicit delete request with no existing file is a no-op
+    Given no project config file exists
+    When I save the project config with an explicit delete request and config:
+      """
+      {}
+      """
+    Then the project configuration save writes nothing

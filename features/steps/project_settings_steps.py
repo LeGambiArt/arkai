@@ -69,6 +69,8 @@ def step_save_project_config(context):
         "config": config_data if isinstance(config_data, dict) else {},
         "custom_keys": getattr(context, "request_custom_keys", []),
     }
+    if getattr(context, "request_delete", False):
+        body["delete"] = True
     context.project_error = None
     context.project_result = None
     with (
@@ -103,6 +105,22 @@ def step_save_writes_nothing(context):
     assert context.project_error is None, f"save failed: {context.project_error}"
     assert context.project_result and context.project_result["written"] is False
     assert context.config_data is None, "an empty selection must not create or modify .arkai.yaml"
+
+
+@when("I save the project config with an explicit delete request and config:")  # ty: ignore[call-non-callable]
+def step_save_project_config_delete(context):
+    context.request_delete = True
+    try:
+        step_save_project_config(context)
+    finally:
+        context.request_delete = False
+
+
+@then("the project configuration save deletes the file")  # ty: ignore[call-non-callable]
+def step_save_deletes_file(context):
+    assert context.project_error is None, f"save failed: {context.project_error}"
+    assert context.project_result and context.project_result.get("deleted") is True
+    assert ".arkai.yaml" not in context.existing_files, ".arkai.yaml was unexpectedly left behind"
 
 
 @then("the project configuration save conflicts")  # ty: ignore[call-non-callable]
