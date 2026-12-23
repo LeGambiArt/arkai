@@ -774,7 +774,15 @@ def save_project_config(body: dict, project_dir: str) -> dict:
         raise GlobalConfigError(errors)
 
     if not final:
-        # An empty selection is not written at all; the file is left untouched.
+        # An explicitly requested deletion (the GUI asked to drop every override)
+        # removes a previously non-empty project file; an empty selection stays a
+        # no-op so unticking every box leaves the file untouched.
+        if body.get("delete") and current:
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+            return {"path": path, "hash": compute_hash({}), "written": True, "deleted": True}
         return {"path": path, "hash": compute_hash(current), "written": False}
 
     merged = utils.merge_configs(copy.deepcopy(DEFAULTS), global_user_config())

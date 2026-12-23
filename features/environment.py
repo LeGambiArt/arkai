@@ -214,7 +214,9 @@ def before_scenario(context, scenario):
 
     # Mock os.path.exists to check context.existing_files
     def mock_exists(path):
-        return str(path) in context.existing_files
+        if str(path) in context.existing_files:
+            return True
+        return os.path.normpath(str(path)) in context.existing_files
 
     context.exists_patch = patch.object(os.path, "exists", side_effect=mock_exists)
     context.exists_patch.start()
@@ -239,6 +241,7 @@ def before_scenario(context, scenario):
     # Mock os.remove to always succeed and update existing_files set
     def mock_remove(path):
         context.existing_files.discard(str(path))
+        context.existing_files.discard(os.path.normpath(str(path)))
 
     context.remove_patch = patch.object(os, "remove", side_effect=mock_remove)
     context.remove_patch.start()
