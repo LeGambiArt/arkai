@@ -20,6 +20,8 @@ const credText = document.getElementById('ns-credentials-text');
 const unlockBtn = document.getElementById('ns-unlock');
 const forgetBtn = document.getElementById('ns-forget');
 const newBtn = document.getElementById('new-session-btn');
+const projectConfigBtn = document.getElementById('ns-project-config');
+const projectConfigNote = document.getElementById('ns-project-config-note');
 const tileTemplate = document.getElementById('tile-template');
 
 const sessions = new Map(); // id -> {tile, term, fitAddon, eventSource, status}
@@ -415,6 +417,8 @@ function resetDialog() {
   credBox.hidden = true;
   configOk = false;
   startBtn.disabled = true;
+  projectConfigBtn.disabled = true;
+  projectConfigNote.textContent = '';
 }
 
 function showConfigError(msg) {
@@ -425,6 +429,8 @@ function showConfigError(msg) {
   agentSelect.disabled = true;
   configOk = false;
   startBtn.disabled = true;
+  projectConfigBtn.disabled = true;
+  projectConfigNote.textContent = '';
 }
 
 async function loadConfig() {
@@ -456,6 +462,8 @@ async function loadConfig() {
     agentSelect.disabled = false;
     configOk = true;
     startBtn.disabled = false;
+    projectConfigBtn.disabled = false;
+    projectConfigNote.textContent = 'Writes .arkai.yaml in the project';
   } catch (err) {
     if (seq !== configSeq) return;
     showConfigError(`config lookup failed: ${err}`);
@@ -744,13 +752,63 @@ const settingsPath = document.getElementById('settings-path');
 const settingsBanner = document.getElementById('settings-banner');
 const settingsTabs = document.getElementById('settings-tabs');
 const settingsPanels = document.getElementById('settings-panels');
+settingsPanels.addEventListener('input', autoCheckIncludeFromEvent, true);
+settingsPanels.addEventListener('change', autoCheckIncludeFromEvent, true);
+settingsPanels.addEventListener('click', autoCheckIncludeFromEvent, true);
 const settingsErrors = document.getElementById('settings-errors');
 const settingsSave = document.getElementById('settings-save');
 const settingsCancel = document.getElementById('settings-cancel');
 const settingsClose = document.getElementById('settings-close');
 const toastEl = document.getElementById('toast');
+const settingsTitle = document.getElementById('settings-title');
 
-let settingsState = null; // { hash, config, custom: [{key, yaml}], schema, path, tab }
+let settingsState = null; // { mode: 'global'|'project', project, hash, config, custom: [{key, yaml}], schema, path, tab }
+let settingsOpenArgs = { mode: 'global', project: null };
+
+function inProjectMode() { return !!settingsState && settingsState.mode === 'project'; }
+
+function hasProjectValue(key) { return nestedGet(settingsState.config, key) !== undefined; }
+
+function isEmptyValue(v) {
+  return v === undefined || v === null || v === ''
+    || (Array.isArray(v) && v.length === 0)
+    || (!Array.isArray(v) && v !== null && typeof v === 'object' && Object.keys(v).length === 0);
+}
+
+function includeKeyChecked(key) {
+  const el = settingsPanels.querySelector(`.include-key[data-key="${CSS.escape(key)}"]`);
+  return !!el && el.checked;
+}
+
+/*
+ * In project mode, editing a field checks its "Save to project" box automatically.
+ * Covers scalar rows, whole collections (any edit inside a collection checks the
+ * collection box) and custom keys. Clicks on the include toggles themselves are
+ * ignored so unchecking is possible.
+ */
+function autoCheckIncludeFromEvent(ev) {
+  if (!inProjectMode()) return;
+  const target = ev.target;
+  if (!(target instanceof Element)) return;
+  if (target.closest('.include-toggle') || target.classList.contains('include-key')) return;
+  const fieldRow = target.closest('.field-row');
+  if (fieldRow) {
+    const box = fieldRow.querySelector('.include-key[data-key]');
+    if (box) box.checked = true;
+    return;
+  }
+  const collection = target.closest('.collection');
+  if (collection) {
+    const box = collection.querySelector('.include-key[data-key]');
+    if (box) box.checked = true;
+    return;
+  }
+  const customRow = target.closest('.custom-row');
+  if (customRow) {
+    const box = customRow.querySelector('.include-key.custom-include');
+    if (box) box.checked = true;
+  }
+}
 
 function escapeHtml(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -795,6 +853,25 @@ function nestedDelete(d, key) {
 
 function structuredCloneSafe(v) { return v === undefined ? {} : JSON.parse(JSON.stringify(v)); }
 
+function selectedProjectConfig(state) {
+  const out = {};
+  for (const group of state.schema.groups) {
+    for (const field of group.fields) {
+      if (!includeKeyChecked(field.key)) continue;
+      const v = nestedGet(state.config, field.key);
+      if (isEmptyValue(v)) continue;
+      nestedSet(out, field.key, structuredCloneSafe(v));
+    }
+  }
+  for (const c of state.schema.collections) {
+    if (!includeKeyChecked(c.prefix)) continue;
+    const v = nestedGet(state.config, c.prefix);
+    if (isEmptyValue(v)) continue;
+    nestedSet(out, c.prefix, structuredCloneSafe(v));
+  }
+  return out;
+}
+
 function fmtDefault(v) {
   if (v === undefined || v === null) return 'unset';
   if (typeof v === 'boolean') return v ? 'true' : 'false';
@@ -820,7 +897,7 @@ function setBanner(text, isError, withReload) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.textContent = 'Reload';
-    btn.addEventListener('click', () => openSettings());
+    btn.addEventListener('click', () => openSettingsDialog(settingsOpenArgs));
     settingsBanner.append(document.createElement('br'), btn);
   }
 }
@@ -835,7 +912,7 @@ function setFieldError(key, message) {
   const row = settingsPanels.querySelector(`[data-key="${CSS.escape(key)}"]`);
   if (!row) return false;
   const err = row.querySelector('.field-error');
-  const ctrl = row.querySelector('input, select, textarea');
+  const ctrl = row.querySelector('input:not(.include-key), select, textarea');
   if (err) err.textContent = message;
   if (ctrl) ctrl.classList.add('invalid');
   return true;
@@ -903,7 +980,24 @@ function makeFieldRow(field, opts) {
   const label = document.createElement('label');
   label.htmlFor = id;
   label.innerHTML = escapeHtml(field.label) + (opts.required ? ' <span class="muted">*</span>' : '') + defaultSuffix(field);
-  row.append(label);
+  if (opts.includeKey) {
+    const toggle = document.createElement('span');
+    toggle.className = 'include-toggle';
+    const boxId = 'include-' + sanitizeKey(field.key);
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.id = boxId;
+    box.className = 'include-key';
+    box.dataset.key = field.key;
+    box.checked = hasProjectValue(field.key);
+    const caption = document.createElement('label');
+    caption.htmlFor = boxId;
+    caption.textContent = 'Save to project';
+    toggle.append(box, caption);
+    row.append(label, toggle);
+  } else {
+    row.append(label);
+  }
   const controlWrap = document.createElement('div');
   row.append(controlWrap);
   const hint = document.createElement('div');
@@ -1117,7 +1211,7 @@ function buildStringList(field, wrap, target) {
 /* --- field row dispatch --- */
 
 function renderScalarField(field, parent) {
-  const { row, controlWrap, hint, err, id } = makeFieldRow(field);
+  const { row, controlWrap, hint, err, id } = makeFieldRow(field, { includeKey: inProjectMode() });
   let control = null;
   if (field.widget === 'tribool') control = buildTriBool(field, controlWrap);
   else if (field.widget === 'select') control = buildSelect(field, controlWrap);
@@ -1418,6 +1512,22 @@ function renderCollectionSection(collection) {
   const n = Object.keys(entries).length;
   count.textContent = ` (${n})`;
   count.dataset.count = String(n);
+  if (inProjectMode()) {
+    const toggle = document.createElement('label');
+    toggle.className = 'include-toggle collection-include';
+    const boxId = 'include-collection-' + sanitizeKey(collection.prefix);
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.id = boxId;
+    box.className = 'include-key';
+    box.dataset.key = collection.prefix;
+    box.checked = hasProjectValue(collection.prefix);
+    const caption = document.createElement('span');
+    caption.textContent = 'Save to project';
+    toggle.append(box, caption);
+    toggle.addEventListener('click', (ev) => ev.stopPropagation());
+    summary.append(toggle);
+  }
   summary.append(titleText, count);
   section.append(summary);
   const body = document.createElement('div');
@@ -1633,6 +1743,14 @@ function renderCustomPanel() {
       const row = document.createElement('div');
       row.className = 'custom-row';
       row.dataset.key = entry.key;
+      if (inProjectMode()) {
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.className = 'include-key custom-include';
+        box.dataset.key = entry.key;
+        box.checked = true;
+        row.append(box);
+      }
       const keyInput = document.createElement('input');
       keyInput.type = 'text';
       keyInput.value = entry.key;
@@ -1682,13 +1800,25 @@ function renderCustomPanel() {
 
 /* --- open / fetch --- */
 
-function openSettings() {
-  apiCall('/api/global-config', { method: 'GET' }).then(({ res, body }) => {
+function openSettingsDialog(args) {
+  args = args || { mode: 'global' };
+  const mode = args.mode === 'project' ? 'project' : 'global';
+  const project = mode === 'project' ? args.project : null;
+  settingsOpenArgs = { mode, project };
+  const base = mode === 'project'
+    ? `/api/project-config?project=${encodeURIComponent(project)}`
+    : '/api/global-config';
+  const label = mode === 'project' ? 'project' : 'global';
+  settingsDialog.classList.toggle('project-mode', mode === 'project');
+  settingsTitle.textContent = mode === 'project' ? 'Project configuration' : 'Global configuration';
+  apiCall(base, { method: 'GET' }).then(({ res, body }) => {
     settingsPanels.textContent = '';
     settingsTabs.textContent = '';
     settingsErrors.hidden = true;
     if (res.status === 200 && body && body.schema) {
       settingsState = {
+        mode,
+        project: body.project || null,
         hash: body.hash,
         config: structuredCloneSafe(body.config),
         custom: Array.isArray(body.custom_keys) ? body.custom_keys.map(e => ({ key: e.key, yaml: e.yaml })) : [],
@@ -1706,24 +1836,26 @@ function openSettings() {
     }
     if (res.status === 422 && body) {
       settingsState = null;
-      settingsPath.textContent = (body.path) || '';
-      setBanner(body.error || 'The global configuration file could not be loaded.', true);
+      settingsPath.textContent = (body && body.path) || '';
+      setBanner((body && body.error) || `The ${label} configuration file could not be loaded.`, true);
       settingsSave.disabled = true;
       settingsDialog.showModal();
       return;
     }
     settingsState = null;
     settingsPath.textContent = '';
-    setBanner((body && body.error) || `failed to load global configuration (${res.status})`, true);
+    setBanner((body && body.error) || `failed to load ${label} configuration (${res.status})`, true);
     settingsSave.disabled = true;
     settingsDialog.showModal();
   }).catch(err => {
     settingsState = null;
-    setBanner(`failed to load global configuration: ${err}`, true);
+    setBanner(`failed to load ${label} configuration: ${err}`, true);
     settingsSave.disabled = true;
     settingsDialog.showModal();
   });
 }
+
+function openSettings() { openSettingsDialog({ mode: 'global' }); }
 
 function renderSettingsDialog() {
   settingsPanels.textContent = '';
@@ -1749,17 +1881,38 @@ const CONTEXT_RE = /^[0-9]+[km]?$/i;
 
 function fieldRowError(row, message) {
   const err = row.querySelector('.field-error');
-  const ctrl = row.querySelector('input, select, textarea');
+  const ctrl = row.querySelector('input:not(.include-key), select, textarea');
   if (err) err.textContent = message;
   if (ctrl) ctrl.classList.add('invalid');
 }
 
+function owningCollection(key) {
+  if (!settingsState) return null;
+  for (const c of settingsState.schema.collections) {
+    if (key === c.prefix || key.startsWith(c.prefix + '.')) return c;
+  }
+  return null;
+}
+
+function collectionExcluded(prefix) {
+  return inProjectMode() && !includeKeyChecked(prefix);
+}
+
 function validateSettingsClient() {
   const errors = [];
+  const projectMode = inProjectMode();
   for (const row of settingsPanels.querySelectorAll('.field-row[data-key], .member-row[data-key]')) {
     const key = row.dataset.key;
+    if (projectMode) {
+      if (row.classList.contains('field-row')) {
+        if (!includeKeyChecked(key)) continue;
+      } else {
+        const owner = owningCollection(key);
+        if (owner && !includeKeyChecked(owner.prefix)) continue;
+      }
+    }
     const field = fieldForRow(key, row);
-    const ctrl = row.querySelector('input, select, textarea');
+    const ctrl = row.querySelector('input:not(.include-key), select, textarea');
     if (!ctrl) continue;
     const message = validateControl(field, ctrl, key, row);
     if (message) {
@@ -1768,8 +1921,8 @@ function validateSettingsClient() {
     }
   }
   // members of collections: required model + float bounds + models table ids
-  for (const [prefix, profiles] of Object.entries({ p: nestedGet(settingsState.config, 'inference.profiles') || {} })) {
-    for (const [name, entry] of Object.entries(profiles)) {
+  if (!collectionExcluded('inference.profiles')) {
+    for (const [name, entry] of Object.entries(nestedGet(settingsState.config, 'inference.profiles') || {})) {
       const model = nestedGet(entry, 'model');
       if (typeof model !== 'string' || !model.trim()) {
         errors.push({ key: `inference.profiles.${name}.model`, message: 'model is required' });
@@ -1785,6 +1938,7 @@ function validateSettingsClient() {
       }
     }
   }
+  if (!collectionExcluded('sandbox.profiles')) {
   for (const [name, entry] of Object.entries(nestedGet(settingsState.config, 'sandbox.profiles') || {})) {
     for (const [member, min] of Object.entries(INT_MEMBER_MIN)) {
       const v = nestedGet(entry, member);
@@ -1817,6 +1971,8 @@ function validateSettingsClient() {
       }
     }
   }
+  }
+  if (!collectionExcluded('agent.cloud.custom.providers')) {
   for (const [id, provider] of Object.entries(nestedGet(settingsState.config, 'agent.cloud.custom.providers') || {})) {
     const baseErr = !PROVIDER_ID_RE.test(id) ? "id must contain only letters, digits, '_' or '-'" : null;
     if (baseErr) errors.push({ key: `agent.cloud.custom.providers.${id}`, message: baseErr });
@@ -1859,13 +2015,24 @@ function validateSettingsClient() {
       }
     }
   }
-  const rootApiKey = nestedGet(settingsState.config, 'agent.cloud.custom.api_key');
-  const rootApiErr = validateApiKeyClient(rootApiKey);
-  if (rootApiErr) {
-    errors.push({ key: 'agent.cloud.custom.api_key', message: rootApiErr });
-    markRowInvalid('agent.cloud.custom.api_key', rootApiErr);
   }
+  if (!projectMode || includeKeyChecked('agent.cloud.custom.api_key')) {
+    const rootApiKey = nestedGet(settingsState.config, 'agent.cloud.custom.api_key');
+    const rootApiErr = validateApiKeyClient(rootApiKey);
+    if (rootApiErr) {
+      errors.push({ key: 'agent.cloud.custom.api_key', message: rootApiErr });
+      markRowInvalid('agent.cloud.custom.api_key', rootApiErr);
+    }
+  }
+  // custom keys: lint only the ones being submitted
+  const customSelected = (entry) => {
+    if (!projectMode) return true;
+    const row = settingsPanels.querySelector(`.custom-row[data-key="${CSS.escape(entry.key)}"]`);
+    const box = row ? row.querySelector('.include-key.custom-include') : null;
+    return !box || box.checked;
+  };
   for (const entry of settingsState.custom) {
+    if (!customSelected(entry)) continue;
     if (!entry.key.trim()) errors.push({ key: 'custom_keys', message: 'custom key must not be empty' });
   }
   return errors;
@@ -1946,7 +2113,7 @@ function markRowInvalid(key, message) {
   const row = settingsPanels.querySelector(`[data-key="${CSS.escape(key)}"]`);
   if (!row) return;
   const err = row.querySelector('.field-error');
-  const ctrl = row.querySelector('input, select, textarea');
+  const ctrl = row.querySelector('input:not(.include-key), select, textarea');
   if (err) err.textContent = message;
   if (ctrl) ctrl.classList.add('invalid');
 }
@@ -1956,6 +2123,10 @@ function markRowInvalid(key, message) {
 settingsForm.addEventListener('submit', async (ev) => {
   ev.preventDefault();
   if (!settingsState) return;
+  const isProject = settingsState.mode === 'project';
+  const base = isProject
+    ? `/api/project-config?project=${encodeURIComponent(settingsState.project)}`
+    : '/api/global-config';
   clearFieldErrors();
   const errors = validateSettingsClient();
   setErrorsSummary(errors);
@@ -1966,21 +2137,37 @@ settingsForm.addEventListener('submit', async (ev) => {
     return;
   }
   // drop entries with empty yaml (meaning: delete the key)
-  const customKeys = settingsState.custom
+  let customKeys = settingsState.custom
     .map(e => ({ key: e.key.trim(), yaml: e.yaml }))
     .filter(e => e.yaml.trim() !== '');
-  const payload = { hash: settingsState.hash, config: settingsState.config, custom_keys: customKeys };
+  if (isProject) {
+    customKeys = customKeys.filter(e => {
+      const row = settingsPanels.querySelector(`.custom-row[data-key="${CSS.escape(e.key)}"]`);
+      const box = row ? row.querySelector('.include-key.custom-include') : null;
+      return !box || box.checked;
+    });
+  }
+  const configPayload = isProject ? selectedProjectConfig(settingsState) : settingsState.config;
+  if (isProject && Object.keys(configPayload).length === 0 && customKeys.length === 0) {
+    // Empty selection: leave .arkai.yaml untouched, close silently.
+    settingsDialog.close();
+    settingsState = null;
+    return;
+  }
+  const payload = { hash: settingsState.hash, config: configPayload, custom_keys: customKeys };
   settingsSave.disabled = true;
   try {
-    const { res, body } = await apiCall('/api/global-config', {
+    const { res, body } = await apiCall(base, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
     if (res.status === 200) {
+      const wrote = !body || body.written !== false;
+      const label = isProject ? 'Project' : 'Global';
       settingsDialog.close();
       settingsState = null;
-      showToast('Global configuration saved');
+      if (wrote) showToast(`${label} configuration saved`);
       return;
     }
     settingsSave.disabled = false;
@@ -2001,11 +2188,17 @@ settingsForm.addEventListener('submit', async (ev) => {
       focusFirstError();
       return;
     }
-    setBanner((body && body.error) || `failed to save global configuration (${res.status})`, true);
+    const label = isProject ? 'project' : 'global';
+    setBanner((body && body.error) || `failed to save ${label} configuration (${res.status})`, true);
   } catch (err) {
     settingsSave.disabled = false;
-    setBanner(`failed to save global configuration: ${err}`, true);
+    const label = isProject ? 'project' : 'global';
+    setBanner(`failed to save ${label} configuration: ${err}`, true);
   }
+});
+
+projectConfigBtn.addEventListener('click', () => {
+  openSettingsDialog({ mode: 'project', project: projectInput.value.trim() });
 });
 
 settingsCancel.addEventListener('click', () => { settingsDialog.close(); settingsState = null; });

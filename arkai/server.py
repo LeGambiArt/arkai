@@ -456,6 +456,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_config()
         if path == "/api/global-config":
             return self._handle_global_config_get()
+        if path == "/api/project-config":
+            return self._handle_project_config_get()
         if path == "/api/sessions":
             return self._json(200, {"sessions": MANAGER.list_sessions()})
         parts = path.strip("/").split("/")
@@ -499,6 +501,8 @@ class Handler(BaseHTTPRequestHandler):
         path = self._path_only()
         if path == "/api/global-config":
             return self._handle_global_config_put()
+        if path == "/api/project-config":
+            return self._handle_project_config_put()
         return self._not_found()
 
     # ---------- handlers ----------
@@ -522,6 +526,49 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             return self._json(500, {"error": f"failed to load global config: {exc}"})
         return self._json(200, payload)
+
+    def _handle_project_config_get(self):
+        qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        project = qs.get("project", [None])[0]
+        try:
+            resolved = _validate_project(project)
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+        try:
+            payload = config_web.load_project_config(resolved)
+        except config_web.GlobalConfigError as exc:
+            return self._json(422, {"error": exc.errors[0]["message"], "errors": exc.errors})
+        except Exception as exc:
+            return self._json(500, {"error": f"failed to load project config: {exc}"})
+        return self._json(200, payload)
+
+    def _handle_project_config_put(self):
+        qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        project = qs.get("project", [None])[0]
+        try:
+            resolved = _validate_project(project)
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+        body = self._read_body()
+        if body is None:
+            return self._json(413, {"error": "body too large"})
+        try:
+            payload = json.loads(body or b"{}")
+        except json.JSONDecodeError:
+            return self._json(400, {"error": "invalid JSON body"})
+        try:
+            result = config_web.save_project_config(
+                payload if isinstance(payload, dict) else {}, resolved
+            )
+        except config_web.GlobalConfigError as exc:
+            code = 409 if exc.conflict else 422
+            error = {"error": exc.errors[0]["message"], "errors": exc.errors}
+            if exc.conflict:
+                error["hash"] = exc.current_hash
+            return self._json(code, error)
+        except Exception as exc:
+            return self._json(500, {"error": f"failed to save project config: {exc}"})
+        return self._json(200, result)
 
     def _handle_global_config_put(self):
         body = self._read_body()

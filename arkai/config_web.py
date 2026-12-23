@@ -248,27 +248,32 @@ def build_schema() -> dict:
 # --- load -----------------------------------------------------------------
 
 
-def load_global_config() -> dict:
-    """Return the GET /api/global-config payload."""
-    path = global_config_path()
+def _read_yaml_dict(path: str) -> dict:
+    """Read a YAML mapping from path; {} when missing. Raises GlobalConfigError otherwise."""
     if not os.path.exists(path):
-        return {
-            "path": path,
-            "hash": compute_hash({}),
-            "config": {},
-            "custom_keys": [],
-            "schema": build_schema(),
-        }
+        return {}
     try:
         user = utils.load_yaml(path)
     except FileNotFoundError:
-        user = {}
+        return {}
     except Exception as error:
         raise GlobalConfigError([{"key": path, "message": str(error)}]) from None
     if not isinstance(user, dict):
         raise GlobalConfigError(
             [{"key": path, "message": "top-level YAML value must be a mapping"}]
         )
+    return user
+
+
+def global_user_config() -> dict:
+    """Return the raw (unmanaged-partitioned) global user configuration mapping."""
+    return _read_yaml_dict(global_config_path())
+
+
+def load_global_config() -> dict:
+    """Return the GET /api/global-config payload."""
+    path = global_config_path()
+    user = _read_yaml_dict(path)
     managed, custom = partition(user)
     _check_json_representable(managed)
     return {
@@ -277,6 +282,27 @@ def load_global_config() -> dict:
         "config": managed,
         "custom_keys": custom,
         "schema": build_schema(),
+    }
+
+
+def project_config_path(project_dir: str) -> str:
+    """Return the path of the project-scope configuration file for project_dir."""
+    return os.path.join(project_dir, ".arkai.yaml")
+
+
+def load_project_config(project_dir: str) -> dict:
+    """Return the GET /api/project-config payload for project_dir."""
+    path = project_config_path(project_dir)
+    user = _read_yaml_dict(path)
+    managed, custom = partition(user)
+    _check_json_representable(managed)
+    return {
+        "path": path,
+        "hash": compute_hash(user),
+        "config": managed,
+        "custom_keys": custom,
+        "schema": build_schema(),
+        "project": project_dir,
     }
 
 
@@ -649,8 +675,7 @@ def _apply_custom_keys(final: dict, custom_keys: Any) -> list[dict]:
     return errors
 
 
-def _merged_validation_errors(final_user: dict) -> list[dict]:
-    merged = utils.merge_configs(copy.deepcopy(DEFAULTS), final_user)
+def _validate_merged(merged: dict) -> list[dict]:
     captured = io.StringIO()
     with contextlib.redirect_stderr(captured):
         arkai_config.validate_config(merged, require_model=False, warn_missing_model=False)
@@ -660,6 +685,11 @@ def _merged_validation_errors(final_user: dict) -> list[dict]:
         if line.startswith("Error: "):
             errors.append(_error("", line[len("Error: ") :]))
     return errors
+
+
+def _merged_validation_errors(final_user: dict) -> list[dict]:
+    merged = utils.merge_configs(copy.deepcopy(DEFAULTS), final_user)
+    return _validate_merged(merged)
 
 
 # --- save -----------------------------------------------------------------
@@ -678,15 +708,7 @@ def save_global_config(body: dict) -> dict:
         raise GlobalConfigError([_error("config", "config must be a JSON object")])
 
     path = global_config_path()
-    if os.path.exists(path):
-        try:
-            current = utils.load_yaml(path)
-        except Exception as error:
-            raise GlobalConfigError([_error(path, str(error))]) from None
-        if not isinstance(current, dict):
-            raise GlobalConfigError([_error(path, "top-level YAML value must be a mapping")])
-    else:
-        current = {}
+    current = _read_yaml_dict(path)
     current_hash = compute_hash(current)
     if current_hash != body_hash:
         raise GlobalConfigError(
@@ -707,6 +729,57 @@ def save_global_config(body: dict) -> dict:
         raise GlobalConfigError(errors)
 
     errors.extend(_merged_validation_errors(final))
+    if errors:
+        raise GlobalConfigError(errors)
+
+    utils.save_yaml(path, final)
+    return {"path": path, "hash": compute_hash(final), "written": True}
+
+
+def save_project_config(body: dict, project_dir: str) -> dict:
+    """Validate and persist the project-scope `<project_dir>/.arkai.yaml` file.
+
+    The project file is validated as an overlay on top of the global user
+    configuration; an unreadable global file fails the save.
+    """
+    if not isinstance(body, dict):
+        raise GlobalConfigError([_error("", "request body must be a JSON object")])
+    body_hash = body.get("hash")
+    config = body.get("config")
+    custom_keys = body.get("custom_keys", [])
+    if not isinstance(body_hash, str) or not body_hash:
+        raise GlobalConfigError([_error("hash", "hash must be a non-empty string")])
+    if not isinstance(config, dict):
+        raise GlobalConfigError([_error("config", "config must be a JSON object")])
+
+    path = project_config_path(project_dir)
+    current = _read_yaml_dict(path)
+    current_hash = compute_hash(current)
+    if current_hash != body_hash:
+        raise GlobalConfigError(
+            [_error(path, "file changed on disk; reload and re-apply your edits")],
+            conflict=True,
+            current_hash=current_hash,
+        )
+
+    working = copy.deepcopy(config)
+    errors = _validate_managed_fields(working)
+    errors.extend(_validate_collections(working))
+    if errors:
+        raise GlobalConfigError(errors)
+
+    final = working
+    errors.extend(_apply_custom_keys(final, custom_keys))
+    if errors:
+        raise GlobalConfigError(errors)
+
+    if not final:
+        # An empty selection is not written at all; the file is left untouched.
+        return {"path": path, "hash": compute_hash(current), "written": False}
+
+    merged = utils.merge_configs(copy.deepcopy(DEFAULTS), global_user_config())
+    merged = utils.merge_configs(merged, final)
+    errors.extend(_validate_merged(merged))
     if errors:
         raise GlobalConfigError(errors)
 

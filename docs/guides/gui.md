@@ -99,6 +99,10 @@ rejects anything invalid with inline errors. The project-scope `.arkai.yaml`
 is neither read nor written by this dialog.
 The **Server** tab edits the `server.*` keys (`enabled`, `port`, `token`, `open_browser`, `cache_credentials`) that were previously only editable with `arkai config edit --global` or by hand.
 
+### Project configuration
+
+The **New session** dialog has a **Project configuration…** button (enabled once a valid project path is entered). It opens the same tabbed editor targeting `<project>/.arkai.yaml` instead of the global file. Each field carries a **Save to project** checkbox; only checked values are written to `.arkai.yaml`, and they override the global configuration for that project. Editing a field checks its box automatically. Emptying a checked field omits it; unchecking a value leaves the global configuration in effect; unchecking everything and saving writes nothing — an existing `.arkai.yaml` is left untouched (remove the file by hand to drop all project overrides) and a missing one is not created. Collections (profiles, providers) and custom keys are checked as a whole subtree. Nothing is written until you press **Save**; concurrent on-disk edits are rejected via the same hash check as the global editor.
+
 ## Configuration
 
 See the `server.*` keys in the

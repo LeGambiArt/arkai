@@ -34,6 +34,10 @@
         <button type="button" id="ns-forget" class="linklike">Forget cached credentials</button>
       </div>
     </div>
+    <div class="dialog-project">
+      <button type="button" id="ns-project-config" class="linklike" disabled>Project configuration…</button>
+      <span class="muted" id="ns-project-config-note"></span>
+    </div>
     <label>Agent
       <select id="ns-agent" name="agent" disabled></select>
     </label>
@@ -50,7 +54,7 @@
 <dialog id="settings-dialog" class="settings-modal">
   <form method="dialog" id="settings-form">
     <div class="settings-head">
-      <h2>Global configuration</h2>
+      <h2 id="settings-title">Global configuration</h2>
       <div class="spacer"></div>
       <button type="button" id="settings-close" aria-label="Close">×</button>
     </div>
