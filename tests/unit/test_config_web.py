@@ -12,7 +12,10 @@ from arkai.config_web import (
     build_schema,
     compute_hash,
     load_global_config,
+    load_project_config,
+    project_config_path,
     save_global_config,
+    save_project_config,
 )
 
 
@@ -659,3 +662,118 @@ class TestPassthrough:
         save_global_config({"hash": h, "config": {}, "custom_keys": []})
         saved = utils.load_yaml(str(config_home / "arkai.yaml"))
         assert saved == {}
+
+
+class TestProjectConfig:
+    def test_load_missing_project_file(self, tmp_path):
+        payload = load_project_config(str(tmp_path))
+        assert payload["config"] == {}
+        assert payload["custom_keys"] == []
+        assert payload["hash"] == compute_hash({})
+        assert payload["path"].endswith(".arkai.yaml")
+        assert payload["path"] == project_config_path(str(tmp_path))
+        assert payload["project"] == str(tmp_path)
+        assert payload["schema"]["groups"]
+
+    def test_save_writes_only_selected_keys(self, tmp_path, monkeypatch):
+        _config_home(tmp_path, monkeypatch)
+        result = save_project_config(
+            {
+                "hash": compute_hash({}),
+                "config": {"server": {"token": "ok-TOKEN_123.~x", "open_browser": False}},
+            },
+            str(tmp_path),
+        )
+        assert result["written"] is True
+        saved = utils.load_yaml(str(tmp_path / ".arkai.yaml"))
+        assert saved == {"server": {"token": "ok-TOKEN_123.~x", "open_browser": False}}
+
+    def test_project_overrides_global_in_merged_validation(self, tmp_path, monkeypatch):
+        config_home = _config_home(tmp_path, monkeypatch)
+        _write(config_home / "arkai.yaml", {"rag": {"chunk_overlap": 600}})
+        with pytest.raises(GlobalConfigError) as exc_info:
+            save_project_config(
+                {"hash": compute_hash({}), "config": {"rag": {"chunk_size": 256}}},
+                str(tmp_path),
+            )
+        assert any(
+            "chunk_overlap" in e["message"] or "chunk_overlap" in e["key"]
+            for e in exc_info.value.errors
+        )
+        assert not (tmp_path / ".arkai.yaml").exists()
+
+    def test_project_save_ok_over_global_layer(self, tmp_path, monkeypatch):
+        config_home = _config_home(tmp_path, monkeypatch)
+        _write(config_home / "arkai.yaml", {"rag": {"chunk_overlap": 600}})
+        save_project_config(
+            {"hash": compute_hash({}), "config": {"rag": {"chunk_size": 1024}}},
+            str(tmp_path),
+        )
+        saved = utils.load_yaml(str(tmp_path / ".arkai.yaml"))
+        assert saved == {"rag": {"chunk_size": 1024}}
+
+    def test_project_token_unsafe_rejected(self, tmp_path, monkeypatch):
+        _config_home(tmp_path, monkeypatch)
+        with pytest.raises(GlobalConfigError) as exc_info:
+            save_project_config(
+                {"hash": compute_hash({}), "config": {"server": {"token": "bad token"}}},
+                str(tmp_path),
+            )
+        assert any(e["key"] == "server.token" for e in exc_info.value.errors)
+
+    def test_project_token_non_string_rejected(self, tmp_path, monkeypatch):
+        _config_home(tmp_path, monkeypatch)
+        with pytest.raises(GlobalConfigError) as exc_info:
+            save_project_config(
+                {"hash": compute_hash({}), "config": {"server": {"token": 123}}},
+                str(tmp_path),
+            )
+        assert any(e["key"] == "server.token" for e in exc_info.value.errors)
+
+    def test_project_stale_hash_conflicts(self, tmp_path, monkeypatch):
+        _config_home(tmp_path, monkeypatch)
+        save_project_config(
+            {"hash": compute_hash({}), "config": {"server": {"open_browser": False}}},
+            str(tmp_path),
+        )
+        stale_hash = compute_hash({})
+        # File now contains server.open_browser; saving with the pre-save hash must conflict.
+        with pytest.raises(GlobalConfigError) as exc_info:
+            save_project_config(
+                {"hash": stale_hash, "config": {"server": {"open_browser": True}}},
+                str(tmp_path),
+            )
+        assert exc_info.value.conflict is True
+
+    def test_save_empty_config_does_not_create_file(self, tmp_path, monkeypatch):
+        _config_home(tmp_path, monkeypatch)
+        result = save_project_config({"hash": compute_hash({}), "config": {}}, str(tmp_path))
+        assert result["written"] is False
+        assert not (tmp_path / ".arkai.yaml").exists()
+
+    def test_save_empty_config_leaves_existing_file_untouched(self, tmp_path, monkeypatch):
+        _config_home(tmp_path, monkeypatch)
+        (tmp_path / ".arkai.yaml").write_text(yaml.safe_dump({"server": {"open_browser": False}}))
+        result = save_project_config(
+            {"hash": compute_hash({"server": {"open_browser": False}}), "config": {}},
+            str(tmp_path),
+        )
+        assert result["written"] is False
+        saved = utils.load_yaml(str(tmp_path / ".arkai.yaml"))
+        assert saved == {"server": {"open_browser": False}}
+
+    def test_save_with_unreadable_global_fails(self, tmp_path, monkeypatch):
+        config_home = _config_home(tmp_path, monkeypatch)
+        config_home.mkdir(parents=True, exist_ok=True)
+        (config_home / "arkai.yaml").write_text("rag: [unclosed\n")
+        with pytest.raises(GlobalConfigError) as exc_info:
+            save_project_config(
+                {"hash": compute_hash({}), "config": {"rag": {"chunk_size": 1024}}},
+                str(tmp_path),
+            )
+        messages = [e["message"] for e in exc_info.value.errors]
+        keys = [e["key"] for e in exc_info.value.errors]
+        assert any(str(config_home / "arkai.yaml") in m for m in messages) or any(
+            str(config_home / "arkai.yaml") in k for k in keys
+        )
+        assert not (tmp_path / ".arkai.yaml").exists()
