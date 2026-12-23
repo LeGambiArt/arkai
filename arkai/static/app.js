@@ -769,6 +769,13 @@ function inProjectMode() { return !!settingsState && settingsState.mode === 'pro
 
 function hasProjectValue(key) { return nestedGet(settingsState.config, key) !== undefined; }
 
+function effectiveValue(field, target) {
+  const raw = currentValue(field.key, target);
+  if (raw !== undefined) return raw;
+  const d = field.default; // from schema; null/undefined means "no built-in default"
+  return (d === null || d === undefined) ? undefined : d;
+}
+
 function isEmptyValue(v) {
   return v === undefined || v === null || v === ''
     || (Array.isArray(v) && v.length === 0)
@@ -790,6 +797,7 @@ function autoCheckIncludeFromEvent(ev) {
   if (!inProjectMode()) return;
   const target = ev.target;
   if (!(target instanceof Element)) return;
+  if (target.closest('.clear-key')) return;
   if (target.closest('.include-toggle') || target.classList.contains('include-key')) return;
   const fieldRow = target.closest('.field-row');
   if (fieldRow) {
@@ -858,7 +866,7 @@ function selectedProjectConfig(state) {
   for (const group of state.schema.groups) {
     for (const field of group.fields) {
       if (!includeKeyChecked(field.key)) continue;
-      const v = nestedGet(state.config, field.key);
+      const v = effectiveValue(field, state.config); // raw ?? schema default
       if (isEmptyValue(v)) continue;
       nestedSet(out, field.key, structuredCloneSafe(v));
     }
@@ -870,14 +878,6 @@ function selectedProjectConfig(state) {
     nestedSet(out, c.prefix, structuredCloneSafe(v));
   }
   return out;
-}
-
-function fmtDefault(v) {
-  if (v === undefined || v === null) return 'unset';
-  if (typeof v === 'boolean') return v ? 'true' : 'false';
-  if (typeof v === 'number') return String(v);
-  if (typeof v === 'string') return v.length > 40 ? v.slice(0, 40) + '…' : v;
-  try { const s = JSON.stringify(v); return s.length > 40 ? s.slice(0, 40) + '…' : s; } catch (_) { return String(v); }
 }
 
 function showToast(msg) {
@@ -966,11 +966,6 @@ function renderTabs(schema) {
   }
 }
 
-function defaultSuffix(field) {
-  const d = fmtDefault(field.default);
-  return ` <span class="muted">(default: ${escapeHtml(d)})</span>`;
-}
-
 function makeFieldRow(field, opts) {
   opts = opts || {};
   const row = document.createElement('div');
@@ -979,7 +974,7 @@ function makeFieldRow(field, opts) {
   const id = 'f-' + sanitizeKey(field.key);
   const label = document.createElement('label');
   label.htmlFor = id;
-  label.innerHTML = escapeHtml(field.label) + (opts.required ? ' <span class="muted">*</span>' : '') + defaultSuffix(field);
+  label.innerHTML = escapeHtml(field.label) + (opts.required ? ' <span class="muted">*</span>' : '');
   if (opts.includeKey) {
     const toggle = document.createElement('span');
     toggle.className = 'include-toggle';
@@ -999,6 +994,7 @@ function makeFieldRow(field, opts) {
     row.append(label);
   }
   const controlWrap = document.createElement('div');
+  controlWrap.className = 'control-wrap';
   row.append(controlWrap);
   const hint = document.createElement('div');
   hint.className = 'hint';
@@ -1019,8 +1015,8 @@ function writeValue(key, value, target) {
 /* --- individual control builders (append into controlWrap) --- */
 
 function buildTriBool(field, wrap, target) {
-  const raw = currentValue(field.key, target);
-  let state = raw === true ? 'true' : raw === false ? 'false' : 'unset';
+  const eff = effectiveValue(field, target);
+  let state = eff === true ? 'true' : eff === false ? 'false' : 'unset';
   const span = document.createElement('span');
   span.className = 'tri';
   const input = document.createElement('input');
@@ -1045,12 +1041,12 @@ function buildTriBool(field, wrap, target) {
 }
 
 function buildSelect(field, wrap, target) {
-  const raw = currentValue(field.key, target);
+  const eff = effectiveValue(field, target);
   const select = document.createElement('select');
   select.id = 'f-' + sanitizeKey(field.key);
   const unset = document.createElement('option');
   unset.value = '';
-  unset.textContent = `(unset — default: ${fmtDefault(field.default)})`;
+  unset.textContent = '(unset)';
   select.append(unset);
   const choices = field.choices || [];
   for (const choice of choices) {
@@ -1059,13 +1055,13 @@ function buildSelect(field, wrap, target) {
     opt.textContent = choice;
     select.append(opt);
   }
-  if (typeof raw === 'string' && raw !== '' && !choices.includes(raw)) {
+  if (typeof eff === 'string' && eff !== '' && !choices.includes(eff)) {
     const opt = document.createElement('option');
-    opt.value = raw;
-    opt.textContent = `${raw} (not a listed choice)`;
+    opt.value = eff;
+    opt.textContent = `${eff} (not a listed choice)`;
     select.append(opt);
   }
-  select.value = typeof raw === 'string' ? raw : '';
+  select.value = typeof eff === 'string' ? eff : '';
   select.addEventListener('change', () => {
     writeValue(field.key, select.value === '' ? undefined : select.value, target);
   });
@@ -1074,15 +1070,13 @@ function buildSelect(field, wrap, target) {
 }
 
 function buildTextInput(field, wrap, target) {
-  const raw = currentValue(field.key, target);
+  const eff = effectiveValue(field, target);
   const input = document.createElement('input');
   input.type = 'text';
   input.id = 'f-' + sanitizeKey(field.key);
   input.autocomplete = 'off';
   input.spellcheck = false;
-  if (raw !== undefined && raw !== null) input.value = String(raw);
-  if (field.default !== null && field.default !== undefined) input.placeholder = String(field.default);
-  if (field.widget === 'context') input.placeholder = input.placeholder || '65536 or 64k';
+  if (eff !== undefined && eff !== null) input.value = String(eff);
   input.addEventListener('input', () => {
     const v = input.value;
     writeValue(field.key, v === '' ? undefined : v, target);
@@ -1095,14 +1089,13 @@ const INT_RE = /^-?[0-9]+$/;
 const FLOAT_RE = /^-?[0-9]+(\.[0-9]+)?$/;
 
 function buildNumberInput(field, wrap, target) {
-  const raw = currentValue(field.key, target);
+  const eff = effectiveValue(field, target);
   const input = document.createElement('input');
   input.type = 'text';
   input.inputMode = 'decimal';
   input.id = 'f-' + sanitizeKey(field.key);
   input.autocomplete = 'off';
-  if (typeof raw === 'number' && Number.isFinite(raw)) input.value = String(raw);
-  if (field.default !== null && field.default !== undefined) input.placeholder = String(field.default);
+  if (typeof eff === 'number' && Number.isFinite(eff)) input.value = String(eff);
   input.addEventListener('input', () => {
     const v = input.value.trim();
     const parsed = field.widget === 'int' ? parseInt(v, 10) : parseFloat(v);
@@ -1221,6 +1214,22 @@ function renderScalarField(field, parent) {
   else if (field.widget === 'string_list') control = buildStringList(field, controlWrap);
   else if (field.widget === 'text') control = buildTextInput(field, controlWrap);
   else control = buildTextInput(field, controlWrap);
+  const clear = document.createElement('button');
+  clear.type = 'button';
+  clear.className = 'linklike clear-key';
+  clear.textContent = 'Clear';
+  clear.title = inProjectMode()
+    ? 'Remove this override; the global value or built-in default applies'
+    : 'Delete this key; the built-in default applies';
+  clear.addEventListener('click', () => {
+    if (nestedGet(settingsState.config, field.key) !== undefined) settingsState.cleared = true;
+    nestedDelete(settingsState.config, field.key);
+    const tab = settingsState.tab;
+    renderSettingsDialog();
+    if (tab) activateTab(tab);
+    else activateTab(settingsTabs.querySelector('.settings-tab')?.dataset.tab || 'Server');
+  });
+  controlWrap.append(clear);
   if (field.widget === 'text' && field.kind === 'url') hint.textContent = 'https endpoint; credentials, query and fragment are rejected';
   if (field.key === 'server.token') hint.textContent = 'letters, digits and . _ ~ - only; empty clears the pinned token';
   parent.append(row);
@@ -1825,6 +1834,7 @@ function openSettingsDialog(args) {
         schema: body.schema,
         path: body.path,
         tab: null,
+        cleared: false,
       };
       settingsPath.textContent = body.path || '';
       setBanner(null);
@@ -2148,13 +2158,17 @@ settingsForm.addEventListener('submit', async (ev) => {
     });
   }
   const configPayload = isProject ? selectedProjectConfig(settingsState) : settingsState.config;
-  if (isProject && Object.keys(configPayload).length === 0 && customKeys.length === 0) {
+  // Clear may have removed every override; the user explicitly asked for deletion,
+  // so send an explicit delete request instead of silently leaving a stale file.
+  const wantDelete = isProject && Object.keys(configPayload).length === 0
+    && customKeys.length === 0 && settingsState.cleared;
+  if (isProject && Object.keys(configPayload).length === 0 && customKeys.length === 0 && !settingsState.cleared) {
     // Empty selection: leave .arkai.yaml untouched, close silently.
     settingsDialog.close();
     settingsState = null;
     return;
   }
-  const payload = { hash: settingsState.hash, config: configPayload, custom_keys: customKeys };
+  const payload = { hash: settingsState.hash, config: configPayload, custom_keys: customKeys, ...(wantDelete ? { delete: true } : {}) };
   settingsSave.disabled = true;
   try {
     const { res, body } = await apiCall(base, {
@@ -2167,7 +2181,8 @@ settingsForm.addEventListener('submit', async (ev) => {
       const label = isProject ? 'Project' : 'Global';
       settingsDialog.close();
       settingsState = null;
-      if (wrote) showToast(`${label} configuration saved`);
+      if (body && body.deleted) showToast('.arkai.yaml deleted');
+      else if (wrote) showToast(`${label} configuration saved`);
       return;
     }
     settingsSave.disabled = false;

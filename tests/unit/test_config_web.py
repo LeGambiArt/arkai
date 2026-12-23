@@ -751,6 +751,55 @@ class TestProjectConfig:
         assert result["written"] is False
         assert not (tmp_path / ".arkai.yaml").exists()
 
+    def test_save_empty_config_with_delete_removes_existing_file(self, tmp_path, monkeypatch):
+        _config_home(tmp_path, monkeypatch)
+        existing = {"server": {"port": 8765}}
+        (tmp_path / ".arkai.yaml").write_text(yaml.safe_dump(existing))
+        result = save_project_config(
+            {"hash": compute_hash(existing), "config": {}, "delete": True},
+            str(tmp_path),
+        )
+        assert result["written"] is True
+        assert result["deleted"] is True
+        assert result["hash"] == compute_hash({})
+        assert not (tmp_path / ".arkai.yaml").exists()
+
+    def test_save_empty_config_with_delete_without_file_is_noop(self, tmp_path, monkeypatch):
+        _config_home(tmp_path, monkeypatch)
+        result = save_project_config(
+            {"hash": compute_hash({}), "config": {}, "delete": True},
+            str(tmp_path),
+        )
+        assert result["written"] is False
+        assert "deleted" not in result
+        assert not (tmp_path / ".arkai.yaml").exists()
+
+    def test_save_delete_with_stale_hash_conflicts(self, tmp_path, monkeypatch):
+        _config_home(tmp_path, monkeypatch)
+        existing = {"server": {"port": 8765}}
+        (tmp_path / ".arkai.yaml").write_text(yaml.safe_dump(existing))
+        with pytest.raises(GlobalConfigError) as exc_info:
+            save_project_config(
+                {"hash": compute_hash({}), "config": {}, "delete": True},
+                str(tmp_path),
+            )
+        assert exc_info.value.conflict is True
+        assert (tmp_path / ".arkai.yaml").exists()
+
+    def test_save_delete_with_non_empty_config_is_ignored(self, tmp_path, monkeypatch):
+        _config_home(tmp_path, monkeypatch)
+        result = save_project_config(
+            {
+                "hash": compute_hash({}),
+                "config": {"server": {"open_browser": False}},
+                "delete": True,
+            },
+            str(tmp_path),
+        )
+        assert result["written"] is True
+        assert "deleted" not in result
+        assert utils.load_yaml(str(tmp_path / ".arkai.yaml")) == {"server": {"open_browser": False}}
+
     def test_save_empty_config_leaves_existing_file_untouched(self, tmp_path, monkeypatch):
         _config_home(tmp_path, monkeypatch)
         (tmp_path / ".arkai.yaml").write_text(yaml.safe_dump({"server": {"open_browser": False}}))

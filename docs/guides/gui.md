@@ -89,9 +89,12 @@ or `~/.config/arkai/arkai.yaml` when `XDG_CONFIG_HOME` is unset). It edits
 the same fields as `arkai config edit --global`, creates and removes
 whole `inference.profiles`, `sandbox.profiles`, and
 `agent.cloud.custom.providers` sets, and lets you edit unmanaged ("custom")
-keys as raw YAML in the "Custom keys" tab. Values shown are the effective
-values (built-in defaults merged with your user file); emptying a field or
-choosing "(unset)" deletes that key from the file. Nothing is written until
+keys as raw YAML in the "Custom keys" tab. Fields are prefilled with the
+effective values (your user file's value when set, otherwise the built-in
+default — the defaults are never written to the file by themselves). Saving
+persists only keys you edited or that were already present; **Clear** deletes
+a key so the built-in default applies again; dropdowns keep an "(unset)"
+entry to do the same. Nothing is written until
 you press **Save**; **Cancel** discards all edits. Save re-validates every
 field and the merged configuration, detects out-of-band edits to the file
 (via a semantic hash; conflicts refuse the save and offer a Reload), and
@@ -101,7 +104,7 @@ The **Server** tab edits the `server.*` keys (`enabled`, `port`, `token`, `open_
 
 ### Project configuration
 
-The **New session** dialog has a **Project configuration…** button (enabled once a valid project path is entered). It opens the same tabbed editor targeting `<project>/.arkai.yaml` instead of the global file. Each field carries a **Save to project** checkbox; only checked values are written to `.arkai.yaml`, and they override the global configuration for that project. Editing a field checks its box automatically. Emptying a checked field omits it; unchecking a value leaves the global configuration in effect; unchecking everything and saving writes nothing — an existing `.arkai.yaml` is left untouched (remove the file by hand to drop all project overrides) and a missing one is not created. Collections (profiles, providers) and custom keys are checked as a whole subtree. Nothing is written until you press **Save**; concurrent on-disk edits are rejected via the same hash check as the global editor.
+The **New session** dialog has a **Project configuration…** button (enabled once a valid project path is entered). It opens the same tabbed editor targeting `<project>/.arkai.yaml` instead of the global file. Each field carries a **Save to project** checkbox; only checked values are written to `.arkai.yaml`, and they override the global configuration for that project. Editing a field checks its box automatically. Clearing a checked field omits it (the override is removed); ticking the box on a prefilled field writes its effective value; clearing the last remaining override and saving deletes `.arkai.yaml`, while unchecking a value leaves the global configuration in effect — unchecking everything without clearing anything writes nothing. Collections (profiles, providers) and custom keys are checked as a whole subtree. Nothing is written until you press **Save**; concurrent on-disk edits are rejected via the same hash check as the global editor.
 
 ## Configuration
 
