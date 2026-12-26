@@ -180,6 +180,34 @@ def test_output_buffer_is_bounded():
     assert session.buffer[-1] == "chunk-2499"
 
 
+def _running_state(tmp_path, monkeypatch, url):
+    pid_dir = tmp_path / "pid"
+    pid_dir.mkdir()
+    monkeypatch.setattr(server.utils, "get_pid_dir", lambda: str(pid_dir))
+    monkeypatch.setattr(server.utils, "read_pid", lambda path: 4321)
+    if url is not None:
+        server.utils.save_yaml(
+            server.server_state_path(8765), {"port": 8765, "pid": 4321, "url": url}
+        )
+
+
+def test_format_running_url_terminates_line(tmp_path, monkeypatch):
+    url = "http://127.0.0.1:8765/?token=abc-DEF_123.~x"
+    _running_state(tmp_path, monkeypatch, url)
+
+    line = server.format_running(8765)
+
+    assert line.endswith(url)
+
+
+def test_format_running_url_fallback_terminates_line(tmp_path, monkeypatch):
+    _running_state(tmp_path, monkeypatch, None)
+
+    line = server.format_running(8765)
+
+    assert line.endswith("http://127.0.0.1:8765/")
+
+
 def test_server_state_file_is_private(tmp_path, monkeypatch):
     pid_dir = tmp_path / "pid"
     pid_dir.mkdir()
