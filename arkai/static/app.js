@@ -270,9 +270,11 @@ const GAP = 8; // matches #tiles padding/gap feel; each tile is positioned withi
 const EDGE_ZONE = 48; // px from container edge that arms an edge candidate
 const DRAG_THRESHOLD = 5; // px before a press becomes a drag
 
-// Squarified binary-space-partition inside `rect`: split the rectangle of the
-// tile with the best aspect ratio (lowest waste) until each rect holds one tile.
-// Assigns cells to `tiles` (DOM order) and writes them into `assign`.
+// Binary-space-partition inside `rect`: repeatedly split the largest-area rect
+// in half along its longer axis until each rect holds one tile. Assigns cells
+// to `tiles` (DOM order) in split (dwindle) order and writes them into `assign`:
+// each split replaces a rect with its two halves in place, so the newest tile
+// lands in the most recently created half.
 function bspRect(tiles, rect, assign) {
   const n = tiles.length;
   if (n === 0) return;
@@ -290,27 +292,32 @@ function bspRect(tiles, rect, assign) {
       const a = rects[i].w * rects[i].h;
       if (a > best) { best = a; idx = i; }
     }
-    const r = rects.splice(idx, 1)[0];
+    const r = rects[idx];
+    let first, second;
     if (r.w >= r.h) {
       const half = r.w / 2;
-      rects.push({ x: r.x, y: r.y, w: half, h: r.h });
-      rects.push({ x: r.x + half, y: r.y, w: r.w - half, h: r.h });
+      first = { x: r.x, y: r.y, w: half, h: r.h };
+      second = { x: r.x + half, y: r.y, w: r.w - half, h: r.h };
     } else {
       const half = r.h / 2;
-      rects.push({ x: r.x, y: r.y, w: r.w, h: half });
-      rects.push({ x: r.x, y: r.y + half, w: r.w, h: r.h - half });
+      first = { x: r.x, y: r.y, w: r.w, h: half };
+      second = { x: r.x, y: r.y + half, w: r.w, h: r.h - half };
     }
+    rects.splice(idx, 1, first, second);
   }
-  // Keep tile DOM (creation) order; sort rects row-major so tiles appear in order
-  rects.sort((a, b) => (a.y - b.y) || (a.x - b.x));
   for (let i = 0; i < n; i++) {
     assign.set(tiles[i], rects[i]);
   }
 }
 
 // Compute the outer cell rect for every tile given the dock map.
-// Docked tiles occupy their edge strip (half the usable area across the edge
-// axis); undocked tiles BSP-tile the remainder. Returns Map(tile -> {x, y, w, h}).
+// The usable area is divided into equal slots along each axis: every docked
+// edge gets one slot (top / bottom / left / right) and the rest of the axis
+// (or the whole axis when no such edge is docked) is one more slot. A slot
+// with no tiles collapses. Undocked tiles BSP-tile the center slot; docked
+// strips split their slot evenly along the stack axis. The usable area is
+// always fully covered; no client-area space is left empty.
+// Returns Map(tile -> {x, y, w, h}).
 function computeAssignments(tiles, docks) {
   const assign = new Map();
   const u = {
@@ -328,22 +335,16 @@ function computeAssignments(tiles, docks) {
     else if (edge === 'bottom') bottom.push(tile);
     else undocked.push(tile);
   }
-  const needBand = undocked.length > 0 || left.length > 0 || right.length > 0;
-  const needCenter = undocked.length > 0;
-  // Top/bottom strips span the full usable width.
-  let topH = top.length ? u.h / 2 : 0;
-  let bottomH = bottom.length ? u.h / 2 : 0;
-  if (top.length && bottom.length && needBand) {
-    topH = bottomH = Math.max(0, (u.h - Math.min(160, u.h * 0.25)) / 2);
-  }
+  const rows = (top.length ? 1 : 0) + (bottom.length ? 1 : 0) + ((undocked.length || left.length || right.length) ? 1 : 0);
+  const rowH = rows ? u.h / rows : 0;
+  const topH = top.length ? rowH : 0;
+  const bottomH = bottom.length ? rowH : 0;
   const bandY = u.y + topH;
   const bandH = Math.max(0, u.h - topH - bottomH);
-  // Left/right strips live inside the band, resolving corners.
-  let leftW = left.length ? u.w / 2 : 0;
-  let rightW = right.length ? u.w / 2 : 0;
-  if (left.length && right.length && needCenter) {
-    leftW = rightW = Math.max(0, (u.w - Math.min(200, u.w * 0.25)) / 2);
-  }
+  const cols = (left.length ? 1 : 0) + (right.length ? 1 : 0) + (undocked.length ? 1 : 0);
+  const colW = cols ? u.w / cols : 0;
+  const leftW = left.length ? colW : 0;
+  const rightW = right.length ? colW : 0;
   const rightX = u.x + u.w - rightW;
   // Split each strip evenly along its stack axis; gaps come from placement insets.
   if (top.length) {
