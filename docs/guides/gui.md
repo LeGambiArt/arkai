@@ -72,13 +72,16 @@ Tiles are arranged automatically: with no docked tiles they split the
 window evenly using a BSP layout. To pin a tile in place, drag it by its
 title bar to within about 48 px of a window edge — a translucent overlay
 previews where it will land, and releasing docks it to that edge, filling
-half the window across the edge axis (full height for left/right, full
-width for top/bottom). Multiple tiles docked to the same edge share that
-strip evenly, while the remaining undocked tiles auto-tile the leftover
-area. Releasing a drag away from any edge returns the tile to the
-automatic layout; dock state is kept in memory only and is lost on page
-reload. For example, docking one tile to the left edge leaves the other
-tiles tiling the right half.
+one share of the window across the edge axis (full height for left/right,
+full width for top/bottom). The client area is divided into equal shares:
+one per docked edge plus one for the undocked tiles, so the area is always
+fully covered. Multiple tiles docked to the same edge share that strip
+evenly, and the remaining undocked tiles auto-tile the leftover area.
+Closing a tile reflows the remaining tiles to fill the client area.
+Releasing a drag away from any edge returns the tile to the automatic
+layout; dock state is kept in memory only and is lost on page reload.
+For example, docking one tile to the left edge leaves the other tiles
+tiling the right half.
 
 ## Editing the global configuration
 
