@@ -51,6 +51,8 @@ dependencies are installed for it.
 
 ## Sessions and shutdown
 
+The new-session dialog has a **Reset session for this directory** checkbox (disabled once a session name is entered, since the two are exclusive). Ticking it makes the server launch the tile with `arkai agent start -S`, deleting the directory's saved session — metadata, native threads, transcripts and OMP prompt history — before starting a fresh one. It is the GUI equivalent of the CLI's `-S` / `--reset-session` and is irreversible.
+
 Each tile in the GUI is an `arkai agent start` process running under a
 PTY owned by the server. `arkai server stop` terminates the server's
 agent sessions: it sends SIGTERM to each session's process group, waits

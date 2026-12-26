@@ -111,6 +111,66 @@ def test_create_session_default_winsize(tmp_path, monkeypatch):
     assert (98, 120, 30) in calls
 
 
+def test_agent_start_command_reset_session(monkeypatch):
+    monkeypatch.setattr(server.shutil, "which", lambda name: None)
+    cmd = server._agent_start_command("opencode", reset_session=True)
+    assert cmd[cmd.index("agent") + 1] == "start"
+    assert "-S" in cmd
+    assert "--session" not in cmd
+
+
+def test_agent_start_command_reset_session_with_arkai_on_path(monkeypatch):
+    monkeypatch.setattr(server.shutil, "which", lambda name: "/usr/local/bin/arkai")
+    cmd = server._agent_start_command("omp", reset_session=True)
+    assert cmd == ["/usr/local/bin/arkai", "agent", "start", "--agent", "omp", "-S"]
+
+
+def test_agent_start_command_name_omits_reset(monkeypatch):
+    monkeypatch.setattr(server.shutil, "which", lambda name: None)
+    cmd = server._agent_start_command("opencode", name="refactor", reset_session=True)
+    assert cmd[cmd.index("--session") + 1] == "refactor"
+    assert "-S" not in cmd
+
+
+def test_agent_start_command_default_has_neither(monkeypatch):
+    monkeypatch.setattr(server.shutil, "which", lambda name: None)
+    cmd = server._agent_start_command("opencode")
+    assert "-S" not in cmd
+    assert "--session" not in cmd
+
+
+def test_create_session_rejects_reset_with_name(tmp_path):
+    mgr = server.SessionManager()
+    with pytest.raises(ValueError, match="reset_session"):
+        mgr.create_session(
+            project=str(tmp_path), agent="opencode", name="refactor", reset_session=True
+        )
+
+
+def test_create_session_passes_reset_session_to_command(tmp_path, monkeypatch):
+    captured = []
+
+    class FakeThread:
+        def start(self):
+            pass
+
+    monkeypatch.setattr(server.os, "forkpty", lambda: (4244, 97))
+    monkeypatch.setattr(server, "set_winsize", lambda fd, cols, rows: None)
+    monkeypatch.setattr(server.shutil, "which", lambda name: None)
+    monkeypatch.setattr(server, "_session_credential_bindings", lambda project: {})
+    monkeypatch.setattr(server.threading, "Thread", lambda *a, **k: FakeThread())
+
+    def fake_command(agent, name, reset_session):
+        captured.append((agent, name, reset_session))
+        return ["arkai", "agent", "start", "--agent", agent]
+
+    monkeypatch.setattr(server, "_agent_start_command", fake_command)
+
+    mgr = server.SessionManager()
+    mgr.create_session(project=str(tmp_path), agent="opencode", reset_session=True)
+    assert captured == [("opencode", "", True)]
+
+
 def test_output_buffer_is_bounded():
     session = server.Session(project="/tmp", agent="opencode", name="", pid=-1, fd=-1)
     for i in range(2500):

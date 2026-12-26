@@ -88,6 +88,19 @@ class Session:
         }
 
 
+def _agent_start_command(agent, name="", reset_session: bool = False):
+    arkai_bin = shutil.which("arkai")
+    if arkai_bin:
+        cmd = [arkai_bin, "agent", "start", "--agent", agent]
+    else:
+        cmd = [sys.executable, "-m", "arkai", "agent", "start", "--agent", agent]
+    if name:
+        cmd += ["--session", name]
+    elif reset_session:
+        cmd.append("-S")
+    return cmd
+
+
 def _validate_project(project):
     if not project:
         raise ValueError("project is required")
@@ -150,13 +163,21 @@ class SessionManager:
             return self.sessions.get(session_id)
 
     def create_session(
-        self, project, agent, name="", cols: int | None = None, rows: int | None = None
+        self,
+        project,
+        agent,
+        name="",
+        cols: int | None = None,
+        rows: int | None = None,
+        reset_session: bool = False,
     ):
         resolved = _validate_project(project)
         if agent not in arkai_config.VALID_AGENTS:
             raise ValueError(
                 f"agent must be one of {sorted(arkai_config.VALID_AGENTS)}, got {agent!r}"
             )
+        if reset_session and name:
+            raise ValueError("reset_session cannot be combined with a session name")
         if cols is None and rows is None:
             winsize = (120, 30)
         else:
@@ -167,13 +188,7 @@ class SessionManager:
                 raise ValueError("cols must be 2..500 and rows 2..200")
             winsize = (cols, rows)
 
-        arkai_bin = shutil.which("arkai")
-        if arkai_bin:
-            cmd = [arkai_bin, "agent", "start", "--agent", agent]
-        else:
-            cmd = [sys.executable, "-m", "arkai", "agent", "start", "--agent", agent]
-        if name:
-            cmd += ["--session", name]
+        cmd = _agent_start_command(agent, name, reset_session)
 
         credential_env = _session_credential_bindings(resolved)
 
@@ -639,9 +654,16 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(body or b"{}")
         except json.JSONDecodeError:
             return self._json(400, {"error": "invalid JSON body"})
+        if not isinstance(payload, dict):
+            return self._json(400, {"error": "expected JSON object"})
         project = payload.get("project", "")
         agent = payload.get("agent", "")
         name = payload.get("name", "") or ""
+        if not isinstance(name, str):
+            return self._json(400, {"error": "name must be a string"})
+        reset_session = payload.get("reset_session", False)
+        if not isinstance(reset_session, bool):
+            return self._json(400, {"error": "reset_session must be a boolean"})
         cols, rows = payload.get("cols"), payload.get("rows")
         try:
             if cols is not None:
@@ -651,7 +673,9 @@ class Handler(BaseHTTPRequestHandler):
         except (TypeError, ValueError):
             return self._json(400, {"error": "cols and rows must be integers"})
         try:
-            session = MANAGER.create_session(project, agent, name, cols=cols, rows=rows)
+            session = MANAGER.create_session(
+                project, agent, name, cols=cols, rows=rows, reset_session=reset_session
+            )
         except (RuntimeError, ValueError) as exc:
             return self._json(400, {"error": str(exc)})
         except Exception as exc:
