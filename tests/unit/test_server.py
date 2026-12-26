@@ -43,6 +43,74 @@ def test_session_manager_rejects_missing_project(tmp_path):
         mgr.create_session(project="/definitely/not/here-arkai-gui", agent="opencode", name="")
 
 
+def test_session_manager_rejects_partial_winsize(tmp_path):
+    mgr = server.SessionManager()
+    with pytest.raises(ValueError, match="cols and rows"):
+        mgr.create_session(project=str(tmp_path), agent="opencode", name="", cols=80)
+    with pytest.raises(ValueError, match="cols and rows"):
+        mgr.create_session(project=str(tmp_path), agent="opencode", name="", rows=24)
+
+
+def test_session_manager_rejects_out_of_range_winsize(tmp_path):
+    mgr = server.SessionManager()
+    with pytest.raises(ValueError, match="cols must be"):
+        mgr.create_session(project=str(tmp_path), agent="opencode", name="", cols=1, rows=30)
+    with pytest.raises(ValueError, match="cols must be"):
+        mgr.create_session(project=str(tmp_path), agent="opencode", name="", cols=501, rows=30)
+    with pytest.raises(ValueError, match="cols must be"):
+        mgr.create_session(project=str(tmp_path), agent="opencode", name="", cols=80, rows=201)
+
+
+def test_create_session_sets_requested_winsize(tmp_path, monkeypatch):
+    calls = []
+
+    def fake_set_winsize(fd, cols, rows):
+        calls.append((fd, cols, rows))
+
+    class FakeThread:
+        def start(self):
+            pass
+
+    def fake_forkpty():
+        return (4242, 99)
+
+    monkeypatch.setattr(server.os, "forkpty", fake_forkpty)
+    monkeypatch.setattr(server, "set_winsize", fake_set_winsize)
+    monkeypatch.setattr(server.shutil, "which", lambda name: None)
+    monkeypatch.setattr(server, "_session_credential_bindings", lambda project: {})
+    monkeypatch.setattr(server.threading, "Thread", lambda *a, **k: FakeThread())
+
+    mgr = server.SessionManager()
+    session = mgr.create_session(
+        project=str(tmp_path), agent="opencode", name="", cols=132, rows=43
+    )
+    assert session.status == "running"
+    # Parent-side winsize call happens after fork; fd 99 is the fake master.
+    assert (99, 132, 43) in calls
+
+
+def test_create_session_default_winsize(tmp_path, monkeypatch):
+    calls = []
+
+    def fake_set_winsize(fd, cols, rows):
+        calls.append((fd, cols, rows))
+
+    def fake_forkpty():
+        return (4243, 98)
+
+    monkeypatch.setattr(server.os, "forkpty", fake_forkpty)
+    monkeypatch.setattr(server, "set_winsize", fake_set_winsize)
+    monkeypatch.setattr(server.shutil, "which", lambda name: None)
+    monkeypatch.setattr(server, "_session_credential_bindings", lambda project: {})
+    monkeypatch.setattr(
+        server.threading, "Thread", lambda *a, **k: type("T", (), {"start": lambda self: None})()
+    )
+
+    mgr = server.SessionManager()
+    mgr.create_session(project=str(tmp_path), agent="opencode", name="")
+    assert (98, 120, 30) in calls
+
+
 def test_output_buffer_is_bounded():
     session = server.Session(project="/tmp", agent="opencode", name="", pid=-1, fd=-1)
     for i in range(2500):

@@ -72,8 +72,8 @@ body.is-dragging, body.is-dragging * { user-select: none !important; cursor: gra
 .pill-exited { color: var(--muted); }
 .pill-closed { color: var(--warning); }
 .tile-body { flex: 1; min-height: 0; padding: 4px; overflow: hidden; }
-.term-host { height: 100%; box-sizing: border-box; padding-bottom: 10px; overflow: hidden; }
-.term-host .xterm { height: 100%; max-height: 100%; overflow: hidden; padding-right: 5px; }
+.term-host { width: 100%; height: 100%; overflow: hidden; }
+.term-host .xterm { width: 100%; height: 100%; overflow: hidden; }
 .tile.read-only .tile-body { opacity: 0.85; }
 .tile.active {
   border-color: #9cc4ff;

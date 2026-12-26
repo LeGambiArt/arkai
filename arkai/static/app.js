@@ -576,24 +576,33 @@ form.addEventListener('submit', async (ev) => {
   ev.preventDefault();
   if (!configOk) return;
   startBtn.disabled = true;
+  const project = projectInput.value.trim();
+  const agent = agentSelect.value;
+  const name = nameInput.value.trim();
+  // Build and lay out the tile first so the agent's PTY is born with the
+  // fitted size instead of a server-side default it has to correct later.
+  const prepared = prepareTile(project, agent, name);
   try {
+    const payload = { project, agent, name };
+    if (prepared.cols !== null && prepared.rows !== null) {
+      payload.cols = prepared.cols;
+      payload.rows = prepared.rows;
+    }
     const { res, body } = await fetchJSON('/api/sessions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        project: projectInput.value.trim(),
-        agent: agentSelect.value,
-        name: nameInput.value.trim(),
-      }),
+      body: JSON.stringify(payload),
     });
     if (!res.ok) {
+      prepared.dispose();
       showConfigError((body && body.error) || `failed to start session (${res.status})`);
       startBtn.disabled = false;
       return;
     }
     dialog.close();
-    createTile(body);
+    createTile({ ...body, _prepared: prepared });
   } catch (err) {
+    prepared.dispose();
     showConfigError(`failed to start session: ${err}`);
     startBtn.disabled = false;
   }
@@ -634,13 +643,17 @@ function setStatus(entry, status) {
   }
 }
 
-function createTile(session) {
+// Build a tile, lay it out and open its xterm without contacting the server.
+// Returns { tile, term, fitAddon, termHost, cols, rows, dispose }. cols/rows
+// are the fitted dimensions; they may be null when the addon cannot measure
+// yet (e.g. hidden tab), in which case the caller omits them.
+function prepareTile(project, agent, name) {
   const frag = tileTemplate.content.cloneNode(true);
   const tile = frag.querySelector('.tile');
-  tile.dataset.sessionId = session.id;
-  tile.querySelector('.tile-title').textContent = basename(session.project);
-  tile.querySelector('.tile-title').title = session.project;
-  tile.querySelector('.tile-agent').textContent = session.agent + (session.name ? ` · ${session.name}` : '');
+  tile.dataset.sessionId = ''; // not known until the server accepts the session
+  tile.querySelector('.tile-title').textContent = basename(project);
+  tile.querySelector('.tile-title').title = project;
+  tile.querySelector('.tile-agent').textContent = agent + (name ? ` · ${name}` : '');
   const body = tile.querySelector('.tile-body');
   const termHost = document.createElement('div');
   termHost.className = 'term-host';
@@ -660,9 +673,31 @@ function createTile(session) {
   // Decline our nav combo before xterm processes/cancels it, so the keydown
   // reaches the window-level listener (xterm would otherwise stopPropagation).
   term.attachCustomKeyEventHandler((e) => !(e.type === 'keydown' && isNavCombo(e)));
-  try { fitAddon.fit(); } catch (_) { /* not laid out yet */ }
+  let cols = null, rows = null;
+  try { fitAddon.fit(); cols = term.cols; rows = term.rows; } catch (_) { /* not laid out yet */ }
 
-  const entry = { tile, term, fitAddon, status: 'running', eventSource: null, lastCols: term.cols, lastRows: term.rows };
+  const dispose = () => {
+    tile.remove();
+    updateGrid();
+    try { term.dispose(); } catch (_) { /* already gone */ }
+  };
+
+  return { tile, term, fitAddon, termHost, cols, rows, dispose };
+}
+
+function createTile(session) {
+  const fromPrepare = !!session._prepared;
+  const prepared = session._prepared || prepareTile(session.project, session.agent, session.name);
+  const { tile, term, fitAddon, termHost } = prepared;
+  delete session._prepared;
+  tile.dataset.sessionId = session.id;
+
+  // A tile prepared for a new session already told the server its fitted
+  // size at creation; a restored tile's PTY has unknown size, so force the
+  // first sendResize() to report it even though it "hasn't changed" locally.
+  const entry = { tile, term, fitAddon, status: 'running', eventSource: null,
+    lastCols: fromPrepare ? prepared.cols : null,
+    lastRows: fromPrepare ? prepared.rows : null };
   sessions.set(session.id, entry);
   if (activeId === null) setActive(session.id); else tile.classList.remove('active');
 
