@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arkai GUI</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.min.css">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header id="topbar">
+  <h1>Arkai GUI</h1>
+  <div class="spacer"></div>
+  <span id="conn" class="conn conn-ok">connected</span>
+  <button id="settings-btn">Settings</button>
+  <button id="new-session-btn" class="primary">New session</button>
+</header>
+<main id="tiles"></main>
+
+<dialog id="new-session-dialog">
+  <form method="dialog" id="new-session-form">
+    <h2>New session</h2>
+    <label>Project path
+      <span class="project-field">
+        <input type="text" id="ns-project" name="project" placeholder="/absolute/path/to/project" autocomplete="off" required>
+        <button type="button" id="ns-browse">Browse…</button>
+      </span>
+    </label>
+    <div id="ns-config" class="config-summary muted">Enter a project path to detect configuration.</div>
+    <div id="ns-credentials" class="credential-status muted" hidden>
+      <span id="ns-credentials-text"></span>
+      <div class="credential-actions">
+        <button type="button" id="ns-unlock" class="linklike">Unlock cloud credentials</button>
+        <button type="button" id="ns-forget" class="linklike">Forget cached credentials</button>
+      </div>
+    </div>
+    <div class="dialog-project">
+      <button type="button" id="ns-project-config" class="linklike" disabled>Project configuration…</button>
+      <span class="muted" id="ns-project-config-note"></span>
+    </div>
+    <label>Agent
+      <select id="ns-agent" name="agent" disabled></select>
+    </label>
+    <label>Session name <span class="muted">(optional)</span>
+      <input type="text" id="ns-name" name="name" autocomplete="off" placeholder="leave empty for default">
+    </label>
+    <label class="checkbox-row">
+      <input type="checkbox" id="ns-reset" name="reset_session">
+      <span>Reset session for this directory</span>
+    </label>
+    <div class="dialog-actions">
+      <button type="button" id="ns-cancel">Cancel</button>
+      <button type="submit" id="ns-start" class="primary" disabled>Start</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="settings-dialog" class="settings-modal">
+  <form method="dialog" id="settings-form">
+    <div class="settings-head">
+      <h2 id="settings-title">Global configuration</h2>
+      <div class="spacer"></div>
+      <button type="button" id="settings-close" aria-label="Close">×</button>
+    </div>
+    <div class="settings-path muted" id="settings-path"></div>
+    <div class="settings-banner" id="settings-banner" hidden></div>
+    <div class="settings-tabs" id="settings-tabs" role="tablist"></div>
+    <div class="settings-panels" id="settings-panels"></div>
+    <div class="settings-foot">
+      <div class="settings-errors" id="settings-errors" hidden></div>
+      <div class="spacer"></div>
+      <button type="button" id="settings-cancel">Cancel</button>
+      <button type="submit" id="settings-save" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<template id="tile-template">
+  <section class="tile">
+    <div class="tile-bar">
+      <span class="tile-title"></span>
+      <span class="tile-agent muted"></span>
+      <span class="pill pill-running">running</span>
+      <div class="spacer"></div>
+      <button class="tile-close">Close</button>
+    </div>
+    <div class="tile-body"></div>
+  </section>
+</template>
+
+<div id="toast" class="toast" hidden></div>
+<script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

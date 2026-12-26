@@ -155,6 +155,10 @@ again.
 | `wtmcp.path`, `wtmcp.port` | MCP server executable and port; default port is `8080`. |
 | `wtmcp.workdir`, `wtmcp.config` | Optional working directory and base wtmcp config path. |
 | `wtmcp.plugins` | Project-level plugin entries injected into the wtmcp config. |
+| `server.enabled` | Set `false` to refuse `arkai server start`; defaults to `true`. |
+| `server.port` | GUI server port; defaults to `8765`. |
+| `server.token` | Optional fixed access token. Printed by `arkai status` and stored in plaintext in the config and in the server state file (`~/.local/state/arkai/server-<port>.state`, mode `0600`); treat it as a secret. Allowed characters: `[A-Za-z0-9._~-]+`. |
+| `server.cache_credentials` | Cache cloud-provider keychain credentials in the GUI server's memory for the lifetime of the process (never written to disk); defaults to `true`. Set `false` to prompt on every session. |
 | `sandbox.enabled` | Set `false` to launch agents without the arapuca sandbox; defaults to `true`. |
 | `sandbox.disable` | Legacy inverse of `sandbox.enabled`; `true` also disables the sandbox. |
 | `sandbox.path` | `arapuca` executable path. |
@@ -169,6 +173,7 @@ Sampling settings (`temperature`, `top_p`, `top_k`, `min_p`,
 set at `inference` level or overridden per model profile. Not all
 backends support all settings. A custom cloud provider can be configured
 under `agent.cloud.custom`; see [Cloud providers](cloud-providers.md).
+See the [GUI guide](gui.md) for the browser session server (`arkai server start`).
 See the [models and inference guide](models-and-inference.md) for
 backend-specific behavior and the [configuration design](../design/configuration.md)
 for implementation details.

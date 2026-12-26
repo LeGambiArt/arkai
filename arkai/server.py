@@ -1,0 +1,1496 @@
+#!/usr/bin/env python3
+"""Arkai GUI: local browser session server.
+
+Spawns `arkai agent start` under a PTY and streams bytes to/from a browser.
+Binds to 127.0.0.1 only. All endpoints require a token (query param
+`?token=` or header `X-Arkai-Gui-Token:`); the token is random per startup
+unless `--token` is passed (local-only convenience for smoke tests).
+
+Run directly as `python -m arkai.server` (this is how `arkai server start`
+launches it) or manage it with `arkai server start|stop|status`.
+"""
+
+import argparse
+import codecs
+import collections
+import ctypes
+import fcntl
+import json
+import math
+import os
+import re
+import secrets
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import termios
+import threading
+import time
+import urllib.parse
+import uuid
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from arkai import cloud_provider, config_web, credential_cache, utils
+from arkai import config as arkai_config
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+_CREDENTIAL_CACHE = credential_cache.CredentialCache()
+
+BUFFER_MAX_CHUNKS = 2000
+KEEPALIVE_SECONDS = 15
+CLOSE_TIMEOUT_SECONDS = 3
+
+
+class Session:
+    def __init__(self, project, agent, name, pid, fd):
+        self.id = uuid.uuid4().hex
+        self.project = project
+        self.agent = agent
+        self.name = name
+        self.pid = pid
+        self.fd = fd
+        self.status = "running"
+        self.created_at = time.time()
+        self.exit_code = None
+        self.buffer = collections.deque(maxlen=BUFFER_MAX_CHUNKS)
+        self.subscribers = []
+        self.lock = threading.Lock()
+        self._finalized = False
+        self._fd_closed = False
+        self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+
+    def append_output(self, text):
+        with self.lock:
+            self.buffer.append(text)
+            subscribers = list(self.subscribers)
+        for q in subscribers:
+            try:
+                # Bounded: drop output for lagging clients rather than OOM.
+                q.put_nowait(("output", json.dumps({"data": text})))
+            except Exception:
+                pass
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "project": self.project,
+            "agent": self.agent,
+            "name": self.name,
+            "pid": self.pid,
+            "status": self.status,
+            "created_at": self.created_at,
+            "exit_code": self.exit_code,
+        }
+
+
+def _agent_start_command(agent, name="", reset_session: bool = False):
+    arkai_bin = shutil.which("arkai")
+    if arkai_bin:
+        cmd = [arkai_bin, "agent", "start", "--agent", agent]
+    else:
+        cmd = [sys.executable, "-m", "arkai", "agent", "start", "--agent", agent]
+    if name:
+        cmd += ["--session", name]
+    elif reset_session:
+        cmd.append("-S")
+    return cmd
+
+
+def _validate_project(project):
+    if not project:
+        raise ValueError("project is required")
+    resolved = Path(os.path.expanduser(project)).resolve()
+    if not resolved.is_dir():
+        raise ValueError(f"project is not a directory: {resolved}")
+    return str(resolved)
+
+
+def config_summary(project):
+    """Effective config summary for the new-session dialog (pure, no secrets)."""
+    resolved = _validate_project(project)
+    cfg = arkai_config.load_config(project_dir=resolved)
+    return {
+        "project": resolved,
+        "default_agent": arkai_config.get_config_value(
+            cfg, "agent.name", arkai_config.DEFAULTS["agent"]["name"]
+        ),
+        "valid_agents": sorted(arkai_config.VALID_AGENTS),
+        "agent_mode": arkai_config.get_config_value(cfg, "agent.mode", "local"),
+        "sandbox_enabled": arkai_config.get_config_value(
+            cfg, "sandbox.enabled", arkai_config.DEFAULTS["sandbox"]["enabled"]
+        ),
+        "wtmcp_enabled": arkai_config.get_config_value(
+            cfg, "wtmcp.enabled", arkai_config.DEFAULTS["wtmcp"]["enabled"]
+        ),
+        "cloud_credentials": credential_cache.status_for_config(
+            cfg,
+            _CREDENTIAL_CACHE,
+            arkai_config.get_config_value(cfg, "server.cache_credentials", True),
+        ),
+    }
+
+
+def _session_credential_bindings(project_dir):
+    cfg = arkai_config.load_config(project_dir=project_dir)
+    if not arkai_config.get_config_value(cfg, "server.cache_credentials", True):
+        return {}
+    raw = arkai_config.get_config_value(cfg, "agent.cloud.custom")
+    if not raw:
+        return {}
+    try:
+        custom = cloud_provider.normalize_custom_cloud_config(raw)
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from None
+    return _CREDENTIAL_CACHE.ensure_bindings(custom)
+
+
+class SessionManager:
+    def __init__(self):
+        self.sessions = {}
+        self.lock = threading.Lock()
+
+    def list_sessions(self):
+        with self.lock:
+            return [s.to_dict() for s in self.sessions.values()]
+
+    def get(self, session_id):
+        with self.lock:
+            return self.sessions.get(session_id)
+
+    def create_session(
+        self,
+        project,
+        agent,
+        name="",
+        cols: int | None = None,
+        rows: int | None = None,
+        reset_session: bool = False,
+    ):
+        resolved = _validate_project(project)
+        if agent not in arkai_config.VALID_AGENTS:
+            raise ValueError(
+                f"agent must be one of {sorted(arkai_config.VALID_AGENTS)}, got {agent!r}"
+            )
+        if reset_session and name:
+            raise ValueError("reset_session cannot be combined with a session name")
+        if cols is None and rows is None:
+            winsize = (120, 30)
+        else:
+            if cols is None or rows is None:
+                raise ValueError("cols and rows must be provided together")
+            cols, rows = int(cols), int(rows)
+            if not (2 <= cols <= 500 and 2 <= rows <= 200):
+                raise ValueError("cols must be 2..500 and rows 2..200")
+            winsize = (cols, rows)
+
+        cmd = _agent_start_command(agent, name, reset_session)
+
+        credential_env = _session_credential_bindings(resolved)
+
+        pid, fd = os.forkpty()
+        if pid == 0:
+            try:
+                os.chdir(resolved)
+                env = dict(os.environ)
+                env.update(credential_env)
+                env["TERM"] = "xterm-256color"
+                env["ARKAI_GUI"] = "1"
+                # Set the winsize in the child before exec: the agent reads it
+                # at startup, before any parent-side resize can arrive.
+                parent_cols, parent_rows = winsize
+                set_winsize(0, parent_cols, parent_rows)
+                os.execvpe(cmd[0], cmd, env)
+            except BaseException:
+                os._exit(127)
+
+        session = Session(resolved, agent, name or "", pid, fd)
+        set_winsize(fd, winsize[0], winsize[1])
+        with self.lock:
+            self.sessions[session.id] = session
+        threading.Thread(
+            target=self._read_loop,
+            args=(session,),
+            daemon=True,
+            name=f"arkai-gui-read-{session.id[:8]}",
+        ).start()
+        return session
+
+    def _read_loop(self, session):
+        fd = session.fd
+        while True:
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:
+                chunk = b""
+            if not chunk:
+                break
+            text = session._decoder.decode(chunk)
+            if text:
+                session.append_output(text)
+        tail = session._decoder.decode(b"", final=True)
+        if tail:
+            session.append_output(tail)
+        exit_code = self._reap(session, fallback=session.exit_code)
+        self._finish(session, exit_code)
+
+    def _reap(self, session, fallback=None):
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            try:
+                pid, status = os.waitpid(session.pid, os.WNOHANG)
+            except ChildProcessError:
+                return fallback
+            if pid == session.pid:
+                if os.WIFEXITED(status):
+                    return os.WEXITSTATUS(status)
+                if os.WIFSIGNALED(status):
+                    return -os.WTERMSIG(status)
+                return 0
+            time.sleep(0.05)
+        return fallback
+
+    def _finish(self, session, exit_code):
+        """Single finalizer: sets final state, notifies subscribers, closes fd.
+
+        Both the read loop and close() may reach here; only the first wins.
+        """
+        with session.lock:
+            if session._finalized:
+                return
+            session._finalized = True
+            if session.status == "running":
+                session.status = "exited"
+            if exit_code is not None:
+                session.exit_code = exit_code
+            subscribers = list(session.subscribers)
+            session.subscribers.clear()
+        for q in subscribers:
+            try:
+                q.put_nowait(("exit", json.dumps({"code": session.exit_code})))
+            except Exception:
+                pass
+            try:
+                q.put_nowait(None)
+            except Exception:
+                pass
+        try:
+            os.close(session.fd)
+        except OSError:
+            pass
+        with session.lock:
+            session._fd_closed = True
+
+    def write_input(self, session_id, data):
+        session = self.get(session_id)
+        if session is None:
+            return None, 404
+        with session.lock:
+            if session.status != "running" or session._fd_closed:
+                return None, 410
+            try:
+                view = memoryview(data)
+                while view:
+                    written = os.write(session.fd, view)
+                    view = view[written:]
+            except OSError:
+                return None, 410
+        return None, 204
+
+    def resize(self, session_id, cols, rows):
+        session = self.get(session_id)
+        if session is None:
+            return 404
+        with session.lock:
+            if session.status != "running" or session._fd_closed:
+                return 410
+            set_winsize(session.fd, cols, rows)
+        return 204
+
+    def close(self, session_id):
+        session = self.get(session_id)
+        if session is None:
+            return 404
+        with session.lock:
+            if session.status != "running":
+                return 204
+            session.status = "closed"
+
+        def sig(sig_num):
+            try:
+                os.killpg(session.pid, sig_num)
+            except (ProcessLookupError, PermissionError, OSError):
+                try:
+                    os.kill(session.pid, sig_num)
+                except OSError:
+                    pass
+
+        def wait_finalized(timeout):
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                with session.lock:
+                    if session._finalized:
+                        return True
+                time.sleep(0.05)
+            return False
+
+        sig(signal.SIGTERM)
+        if not wait_finalized(CLOSE_TIMEOUT_SECONDS):
+            sig(signal.SIGKILL)
+            if not wait_finalized(2.0):
+                # Reader may be blocked on os.read while the child is already
+                # a zombie; reap it here so we can report a real exit code.
+                try:
+                    pid, status = os.waitpid(session.pid, os.WNOHANG)
+                except ChildProcessError:
+                    pid = 0
+                if pid == session.pid:
+                    with session.lock:
+                        if os.WIFEXITED(status):
+                            session.exit_code = os.WEXITSTATUS(status)
+                        elif os.WIFSIGNALED(status):
+                            session.exit_code = -os.WTERMSIG(status)
+        # Backstop: if the PTY never hit EOF (e.g. an unreapable grandchild
+        # holds the slave), release subscribers anyway. Idempotent.
+        self._finish(session, session.exit_code)
+        return 204
+
+    def close_all(self):
+        """Terminate every session's process group, wait, then finalize."""
+        with self.lock:
+            session_ids = list(self.sessions)
+        for session_id in session_ids:
+            try:
+                self.close(session_id)
+            except Exception:
+                pass
+
+    def subscribe(self, session, queue):
+        with session.lock:
+            buffered = list(session.buffer)
+            if session.status != "running":
+                queue.put(("exit", json.dumps({"code": session.exit_code})))
+                queue.put(None)
+                return buffered
+            session.subscribers.append(queue)
+            return buffered
+
+    def unsubscribe(self, session, queue):
+        with session.lock:
+            try:
+                session.subscribers.remove(queue)
+            except ValueError:
+                pass
+
+
+def set_winsize(fd, cols, rows):
+    try:
+        winsize = struct.pack("HHHH", rows, cols, 0, 0)
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, winsize)
+    except OSError:
+        pass
+
+
+MANAGER = SessionManager()
+TOKEN = None
+
+
+CONTENT_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".map": "application/json",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+}
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "ArkaiGui/0.1"
+
+    def log_message(self, format, *args):
+        # Never log the token query param.
+        msg = re.sub(r"token=[^&\s\"]*", "token=<redacted>", format % args)
+        sys.stderr.write(f"{self.address_string()} - {msg}\n")
+
+    # ---------- auth ----------
+
+    def _token(self):
+        parsed = urllib.parse.urlsplit(self.path)
+        qs = urllib.parse.parse_qs(parsed.query)
+        token = qs.get("token", [None])[0]
+        if token is None:
+            token = self.headers.get("X-Arkai-Gui-Token")
+        return token
+
+    def _authorized(self):
+        token = self._token()
+        if token is None or TOKEN is None:
+            return False
+        try:
+            expected = TOKEN.encode("utf-8")
+            return secrets.compare_digest(token.encode("utf-8", errors="strict"), expected)
+        except (UnicodeEncodeError, ValueError, TypeError):
+            return False
+
+    def _forbidden(self):
+        body = b"forbidden: missing or invalid token"
+        self.send_response(403)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, code, payload):
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _not_found(self):
+        self._json(404, {"error": "not found"})
+
+    def _path_only(self):
+        return urllib.parse.urlsplit(self.path).path
+
+    def _read_body(self, limit=16 * 1024 * 1024):
+        length = self.headers.get("Content-Length")
+        try:
+            length = int(length) if length is not None else 0
+        except ValueError:
+            length = 0
+        if length < 0 or length > limit:
+            return None
+        return self.rfile.read(length) if length else b""
+
+    # ---------- routing ----------
+
+    def do_GET(self):
+        if not self._authorized():
+            return self._forbidden()
+        path = self._path_only()
+        if path == "/":
+            return self._static("index.html")
+        if path == "/api/health":
+            with MANAGER.lock:
+                count = len(MANAGER.sessions)
+            return self._json(200, {"ok": True, "sessions": count})
+        if path == "/api/config":
+            return self._handle_config()
+        if path == "/api/global-config":
+            return self._handle_global_config_get()
+        if path == "/api/project-config":
+            return self._handle_project_config_get()
+        if path == "/api/sessions":
+            return self._json(200, {"sessions": MANAGER.list_sessions()})
+        parts = path.strip("/").split("/")
+        if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "events":
+            return self._handle_events(parts[2])
+        if path.startswith("/static/"):
+            return self._static(path[len("/static/") :])
+        return self._not_found()
+
+    def do_POST(self):
+        if not self._authorized():
+            return self._forbidden()
+        path = self._path_only()
+        parts = path.strip("/").split("/")
+        if path == "/api/sessions":
+            return self._handle_create()
+        if path == "/api/pick-directory":
+            return self._handle_pick_directory()
+        if path == "/api/mouse/warp":
+            return self._handle_mouse_warp()
+        if path == "/api/credentials/unlock":
+            return self._handle_credentials_unlock()
+        if path == "/api/credentials/forget":
+            return self._handle_credentials_forget()
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "sessions":
+            session_id, action = parts[2], parts[3]
+            if action == "input":
+                return self._handle_input(session_id)
+            if action == "resize":
+                return self._handle_resize(session_id)
+            if action == "close":
+                code = MANAGER.close(session_id)
+                if code == 404:
+                    return self._json(404, {"error": "unknown session"})
+                return self._empty(204)
+        return self._not_found()
+
+    def do_PUT(self):
+        if not self._authorized():
+            return self._forbidden()
+        path = self._path_only()
+        if path == "/api/global-config":
+            return self._handle_global_config_put()
+        if path == "/api/project-config":
+            return self._handle_project_config_put()
+        return self._not_found()
+
+    # ---------- handlers ----------
+
+    def _handle_config(self):
+        qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        project = qs.get("project", [None])[0]
+        try:
+            summary = config_summary(project)
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+        except Exception as exc:
+            return self._json(400, {"error": f"failed to load config: {exc}"})
+        return self._json(200, summary)
+
+    def _handle_global_config_get(self):
+        try:
+            payload = config_web.load_global_config()
+        except config_web.GlobalConfigError as exc:
+            return self._json(422, {"error": exc.errors[0]["message"], "errors": exc.errors})
+        except Exception as exc:
+            return self._json(500, {"error": f"failed to load global config: {exc}"})
+        return self._json(200, payload)
+
+    def _handle_project_config_get(self):
+        qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        project = qs.get("project", [None])[0]
+        try:
+            resolved = _validate_project(project)
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+        try:
+            payload = config_web.load_project_config(resolved)
+        except config_web.GlobalConfigError as exc:
+            return self._json(422, {"error": exc.errors[0]["message"], "errors": exc.errors})
+        except Exception as exc:
+            return self._json(500, {"error": f"failed to load project config: {exc}"})
+        return self._json(200, payload)
+
+    def _handle_project_config_put(self):
+        qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        project = qs.get("project", [None])[0]
+        try:
+            resolved = _validate_project(project)
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+        body = self._read_body()
+        if body is None:
+            return self._json(413, {"error": "body too large"})
+        try:
+            payload = json.loads(body or b"{}")
+        except json.JSONDecodeError:
+            return self._json(400, {"error": "invalid JSON body"})
+        try:
+            result = config_web.save_project_config(
+                payload if isinstance(payload, dict) else {}, resolved
+            )
+        except config_web.GlobalConfigError as exc:
+            code = 409 if exc.conflict else 422
+            error = {"error": exc.errors[0]["message"], "errors": exc.errors}
+            if exc.conflict:
+                error["hash"] = exc.current_hash
+            return self._json(code, error)
+        except Exception as exc:
+            return self._json(500, {"error": f"failed to save project config: {exc}"})
+        return self._json(200, result)
+
+    def _handle_global_config_put(self):
+        body = self._read_body()
+        if body is None:
+            return self._json(413, {"error": "body too large"})
+        try:
+            payload = json.loads(body or b"{}")
+        except json.JSONDecodeError:
+            return self._json(400, {"error": "invalid JSON body"})
+        try:
+            result = config_web.save_global_config(payload if isinstance(payload, dict) else {})
+        except config_web.GlobalConfigError as exc:
+            code = 409 if exc.conflict else 422
+            error = {"error": exc.errors[0]["message"], "errors": exc.errors}
+            if exc.conflict:
+                error["hash"] = exc.current_hash
+            return self._json(code, error)
+        except Exception as exc:
+            return self._json(500, {"error": f"failed to save global config: {exc}"})
+        return self._json(200, result)
+
+    def _handle_pick_directory(self):
+        try:
+            path = pick_directory()
+        except DirectoryPickerUnavailable as exc:
+            return self._json(503, {"error": str(exc)})
+        except RuntimeError as exc:
+            return self._json(500, {"error": str(exc)})
+        if path is None:
+            return self._json(200, {"cancelled": True})
+        return self._json(200, {"path": path})
+
+    def _handle_mouse_warp(self):
+        body = self._read_body()
+        if body is None:
+            return self._json(413, {"error": "body too large"})
+        try:
+            payload = json.loads(body or b"{}")
+            dx, dy, scale = payload["dx"], payload["dy"], payload.get("scale", 1.0)
+            warp_mouse_pointer(dx, dy, scale)
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+            return self._json(400, {"error": str(exc)})
+        except RuntimeError as exc:
+            return self._json(503, {"error": str(exc)})
+        return self._empty(204)
+
+    def _handle_create(self):
+        body = self._read_body()
+        if body is None:
+            return self._json(413, {"error": "body too large"})
+        try:
+            payload = json.loads(body or b"{}")
+        except json.JSONDecodeError:
+            return self._json(400, {"error": "invalid JSON body"})
+        if not isinstance(payload, dict):
+            return self._json(400, {"error": "expected JSON object"})
+        project = payload.get("project", "")
+        agent = payload.get("agent", "")
+        name = payload.get("name", "") or ""
+        if not isinstance(name, str):
+            return self._json(400, {"error": "name must be a string"})
+        reset_session = payload.get("reset_session", False)
+        if not isinstance(reset_session, bool):
+            return self._json(400, {"error": "reset_session must be a boolean"})
+        cols, rows = payload.get("cols"), payload.get("rows")
+        try:
+            if cols is not None:
+                cols = int(cols)
+            if rows is not None:
+                rows = int(rows)
+        except (TypeError, ValueError):
+            return self._json(400, {"error": "cols and rows must be integers"})
+        try:
+            session = MANAGER.create_session(
+                project, agent, name, cols=cols, rows=rows, reset_session=reset_session
+            )
+        except (RuntimeError, ValueError) as exc:
+            return self._json(400, {"error": str(exc)})
+        except Exception as exc:
+            return self._json(500, {"error": f"failed to start session: {exc}"})
+        return self._json(201, session.to_dict())
+
+    def _handle_credentials_unlock(self):
+        body = self._read_body()
+        if body is None:
+            return self._json(413, {"error": "body too large"})
+        try:
+            payload = json.loads(body or b"{}")
+        except json.JSONDecodeError:
+            return self._json(400, {"error": "invalid JSON body"})
+        project = payload.get("project") if isinstance(payload, dict) else None
+        if not project:
+            return self._json(400, {"error": "project is required"})
+        try:
+            resolved = _validate_project(project)
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+        try:
+            cfg = arkai_config.load_config(project_dir=resolved)
+        except Exception as exc:
+            return self._json(400, {"error": f"failed to load config: {exc}"})
+        try:
+            report = credential_cache.unlock_for_project(cfg, _CREDENTIAL_CACHE)
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+        return self._json(200, report)
+
+    def _handle_credentials_forget(self):
+        return self._json(200, credential_cache.forget(_CREDENTIAL_CACHE))
+
+    def _handle_input(self, session_id):
+        body = self._read_body()
+        if body is None:
+            return self._json(413, {"error": "body too large"})
+        _, code = MANAGER.write_input(session_id, body)
+        if code == 404:
+            return self._json(404, {"error": "unknown session"})
+        if code == 410:
+            return self._json(410, {"error": "session exited"})
+        return self._empty(204)
+
+    def _handle_resize(self, session_id):
+        body = self._read_body()
+        try:
+            payload = json.loads(body or b"{}")
+            cols, rows = int(payload["cols"]), int(payload["rows"])
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+            return self._json(400, {"error": "expected JSON {cols, rows}"})
+        if not (2 <= cols <= 500 and 2 <= rows <= 200):
+            return self._json(400, {"error": "cols must be 2..500, rows 2..200"})
+        code = MANAGER.resize(session_id, cols, rows)
+        if code == 404:
+            return self._json(404, {"error": "unknown session"})
+        if code == 410:
+            return self._json(410, {"error": "session exited"})
+        return self._empty(204)
+
+    def _handle_events(self, session_id):
+        import queue as queue_mod
+
+        session = MANAGER.get(session_id)
+        if session is None:
+            return self._json(404, {"error": "unknown session"})
+
+        q = queue_mod.Queue(maxsize=256)
+        buffered = MANAGER.subscribe(session, q)
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+
+        def send(event, data):
+            self.wfile.write(f"event: {event}\ndata: {data}\n\n".encode())
+            self.wfile.flush()
+
+        try:
+            for chunk in buffered:
+                send("output", json.dumps({"data": chunk}))
+            last_keepalive = time.time()
+            while True:
+                try:
+                    item = q.get(timeout=1.0)
+                except queue_mod.Empty:
+                    item = "__keepalive__"
+                if item is None:
+                    break
+                if item == "__keepalive__":
+                    if time.time() - last_keepalive >= KEEPALIVE_SECONDS:
+                        self.wfile.write(b": keepalive\n\n")
+                        self.wfile.flush()
+                        last_keepalive = time.time()
+                    continue
+                event, data = item
+                send(event, data)
+                if event == "exit":
+                    break
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            MANAGER.unsubscribe(session, q)
+
+    def _static(self, rel):
+        import posixpath
+
+        rel = rel.lstrip("/")
+        normalized = posixpath.normpath(rel)
+        if normalized.startswith("..") or os.path.isabs(normalized):
+            return self._not_found()
+        target = (STATIC_DIR / normalized).resolve()
+        try:
+            target.relative_to(STATIC_DIR.resolve())
+        except ValueError:
+            return self._not_found()
+        if not target.is_file():
+            return self._not_found()
+        body = target.read_bytes()
+        if target.suffix.lower() == ".html":
+            # Static assets still require the token; inject it into the refs this page emits.
+            body = re.sub(
+                r'((?:src|href)="/static/[^"?]*)(")',
+                lambda m: f"{m.group(1)}?token={TOKEN}{m.group(2)}",
+                body.decode("utf-8"),
+            ).encode("utf-8")
+        ctype = CONTENT_TYPES.get(target.suffix.lower(), "application/octet-stream")
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _empty(self, code):
+        self.send_response(code)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+
+def server_pid_path(port: int) -> str:
+    """Return path to the server PID file for the given port."""
+    return os.path.join(utils.get_pid_dir(), f"server-{port}.pid")
+
+
+def server_state_path(port: int) -> str:
+    """Return path to the server state file for the given port."""
+    return os.path.join(utils.get_pid_dir(), f"server-{port}.state")
+
+
+def server_log_path(port: int) -> str:
+    """Return path to the server log file for the given port."""
+    return os.path.join(utils.get_pid_dir(), f"server-{port}.log")
+
+
+def _write_server_files(port: int, pid: int, token: str, open_browser: bool) -> None:
+    """Write the server pid and state files (state file is owner-only)."""
+    pid_path = server_pid_path(port)
+    state_path = server_state_path(port)
+    utils.write_pid(pid_path, pid)
+    utils.save_yaml(
+        state_path,
+        {
+            "port": port,
+            "pid": pid,
+            "token": token,
+            "url": _server_url(port, token),
+            "startup_dir": os.getcwd(),
+            "started_at": time.time(),
+            "open_browser": open_browser,
+        },
+    )
+    # The state file carries the access token; keep it owner-only.
+    os.chmod(state_path, 0o600)
+
+
+def is_server_running(port: int) -> bool:
+    """Return whether the GUI server on `port` has a live PID."""
+    pid = utils.read_pid(server_pid_path(port))
+    if pid is None:
+        return False
+    return utils.is_process_running(pid)
+
+
+def _get_running_instances() -> list[int]:
+    """Return sorted ports of running server instances."""
+    pid_dir = utils.get_pid_dir()
+    running_ports: list[int] = []
+    if not os.path.isdir(pid_dir):
+        return running_ports
+    for filename in os.listdir(pid_dir):
+        if not (filename.startswith("server-") and filename.endswith(".pid")):
+            continue
+        try:
+            port = int(filename[len("server-") : -len(".pid")])
+        except ValueError:
+            continue
+        if is_server_running(port):
+            running_ports.append(port)
+    return sorted(running_ports)
+
+
+def _validate_port(port, source: str) -> int:
+    """Validate a port from CLI or config; exit with a message on failure."""
+    if isinstance(port, bool) or not isinstance(port, int):
+        utils.error(f"server.port must be an integer 1024-65535, got {port!r} (from {source})")
+        sys.exit(1)
+    if not 1024 <= port <= 65535:
+        utils.error(f"server.port must be 1024-65535, got {port} (from {source})")
+        sys.exit(1)
+    return port
+
+
+_TOKEN_RE = re.compile(r"[A-Za-z0-9._~-]+")
+
+
+def _validate_token(token, source: str) -> str:
+    """Validate a token from config or CLI; exit with a message on failure."""
+    if isinstance(token, bool) or not isinstance(token, str):
+        utils.error(
+            f"server.token must be a nonempty string of [A-Za-z0-9._~-] characters, "
+            f"got {token!r} (from {source})"
+        )
+        sys.exit(1)
+    if not _TOKEN_RE.fullmatch(token):
+        utils.error(
+            f"server.token must be a nonempty string of [A-Za-z0-9._~-] characters (from {source})"
+        )
+        sys.exit(1)
+    return token
+
+
+def _server_url(port: int, token: str) -> str:
+    return f"http://127.0.0.1:{port}/?token={token}"
+
+
+def cmd_server_start(
+    port: int | None = None, token: str | None = None, no_browser: bool = False
+) -> None:
+    """Start the Arkai GUI server in the background."""
+    cfg = arkai_config.load_config()
+    if not arkai_config.get_config_value(cfg, "server.enabled", True):
+        utils.error("server.enabled is false; set server.enabled: true to start the Arkai GUI")
+        sys.exit(1)
+
+    if port is None:
+        port = arkai_config.get_config_value(cfg, "server.port", 8765)
+        port = _validate_port(port, "server.port in config")
+    else:
+        port = _validate_port(port, "--port")
+
+    if token is not None:
+        token = _validate_token(token, "--token")
+    if token is None:
+        config_token = arkai_config.get_config_value(cfg, "server.token", None)
+        if config_token is not None:
+            token = _validate_token(config_token, "server.token in config")
+        else:
+            token = secrets.token_urlsafe(24)
+
+    open_browser = not no_browser and bool(
+        arkai_config.get_config_value(cfg, "server.open_browser", True)
+    )
+
+    if is_server_running(port):
+        pid = utils.read_pid(server_pid_path(port))
+        print(f"server already running on port {port} (PID {pid})")
+        return
+
+    log_path = server_log_path(port)
+    os.makedirs(utils.get_pid_dir(), exist_ok=True)
+    cmd = [
+        sys.executable,
+        "-m",
+        "arkai.server",
+        "--port",
+        str(port),
+        "--token",
+        token,
+        "--no-browser",
+    ]
+    try:
+        log_file = open(log_path, "a")
+    except OSError as e:
+        utils.error(f"failed to open log file {log_path}: {e}")
+        sys.exit(1)
+    try:
+        # The startup banner carries the access token; keep the log owner-only.
+        os.chmod(log_path, 0o600)
+    except OSError as e:
+        log_file.close()
+        utils.error(f"failed to protect log file {log_path}: {e}")
+        sys.exit(1)
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            cwd=os.getcwd(),
+        )
+    except OSError as e:
+        utils.error(f"failed to start server: {' '.join(cmd)}: {e}")
+        sys.exit(1)
+    finally:
+        log_file.close()
+
+    pid_path = server_pid_path(port)
+    state_path = server_state_path(port)
+    try:
+        _write_server_files(port, proc.pid, token, open_browser)
+    except Exception as e:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        for path in (pid_path, state_path):
+            if os.path.exists(path):
+                os.remove(path)
+        utils.error(f"failed to write server state for port {port}: {e}")
+        sys.exit(1)
+
+    time.sleep(0.5)
+    if proc.poll() is not None or not is_server_running(port):
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError, OSError):
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        utils.wait_for_process_stop(proc.pid, timeout_secs=2.0)
+        for path in (pid_path, state_path):
+            if os.path.exists(path):
+                os.remove(path)
+        utils.error(f"server failed to start; see {log_path}")
+        sys.exit(1)
+
+    url = _server_url(port, token)
+    print(f"Arkai GUI: {url}")
+    if open_browser:
+        webbrowser.open(url)
+
+
+def cmd_server_stop(port: int | None = None) -> None:
+    """Stop the GUI server on a specific port or the only running instance."""
+    if port is None:
+        running = _get_running_instances()
+        if not running:
+            print("server not running")
+            return
+        if len(running) > 1:
+            utils.error(
+                f"multiple instances running on ports: {', '.join(map(str, running))}. "
+                "Specify --port to select which one to stop"
+            )
+            sys.exit(1)
+        port = running[0]
+
+    pid_path = server_pid_path(port)
+    state_path = server_state_path(port)
+    pid = utils.read_pid(pid_path)
+
+    if pid is None or not utils.is_process_running(pid):
+        for path in (pid_path, state_path):
+            if os.path.exists(path):
+                os.remove(path)
+        print(f"server not running on port {port}")
+        return
+
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+
+    if not utils.wait_for_process_stop(pid, timeout_secs=5.0):
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        if not utils.wait_for_process_stop(pid, timeout_secs=5.0):
+            utils.error(
+                f"server (PID {pid}) did not stop after SIGKILL; PID and state files preserved"
+            )
+            sys.exit(1)
+
+    for path in (pid_path, state_path):
+        if os.path.exists(path):
+            os.remove(path)
+    print("arkai server stopped")
+
+
+class DirectoryPickerUnavailable(RuntimeError):
+    """Raised when the native directory picker is unavailable."""
+
+
+_PICKER_TIMEOUT_SECONDS = 120
+
+
+def _run_picker_command(cmd: list[str]) -> tuple[int, str, str]:
+    """Run a native picker command and return (returncode, stdout, stderr)."""
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=_PICKER_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("directory dialog timed out") from exc
+    except OSError as exc:
+        raise DirectoryPickerUnavailable(f"failed to run {cmd[0]}: {exc}") from exc
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def _picker_command() -> list[str]:
+    """Return the native directory picker command for this platform."""
+    if sys.platform == "darwin":
+        return [
+            "osascript",
+            "-e",
+            'POSIX path of (choose folder with prompt "Select project directory")',
+        ]
+    if sys.platform == "win32":
+        script = (
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "$d = New-Object System.Windows.Forms.FolderBrowserDialog; "
+            "$d.Description = 'Select project directory'; "
+            "if ($d.ShowDialog() -eq 'OK') { Write-Output $d.SelectedPath } else { exit 3 }"
+        )
+        for candidate in ("pwsh", "powershell"):
+            executable = shutil.which(candidate)
+            if executable:
+                return [executable, "-NoProfile", "-NonInteractive", "-Command", script]
+        raise DirectoryPickerUnavailable("neither pwsh nor powershell is available")
+
+    zenity = shutil.which("zenity")
+    if zenity:
+        return [
+            zenity,
+            "--file-selection",
+            "--directory",
+            "--title=Select project directory",
+        ]
+    kdialog = shutil.which("kdialog")
+    if kdialog:
+        return [kdialog, "--getexistingdirectory", "", "Select project directory"]
+    raise DirectoryPickerUnavailable(
+        "no native directory picker available (need zenity or kdialog)"
+    )
+
+
+def pick_directory() -> str | None:
+    """Open a native directory dialog and return the selected path.
+
+    Returns None when the user cancels. Raises DirectoryPickerUnavailable when
+    no picker is available, and RuntimeError when the picker fails.
+    """
+    cmd = _picker_command()
+    returncode, stdout, stderr = _run_picker_command(cmd)
+    if returncode != 0:
+        error = stderr.strip().lower()
+        # Empty stderr or an explicit cancel message means the user dismissed it.
+        if (returncode in (1, 3) and not error) or "cancel" in error or "canceled" in error:
+            return None
+        raise RuntimeError(stderr.strip() or f"directory picker exited with status {returncode}")
+
+    path = stdout.strip()
+    if not path:
+        return None
+    path = os.path.normpath(path)
+    if not os.path.isdir(path):
+        raise RuntimeError(f"selected path is not a directory: {path}")
+    return path
+
+
+class _CGPoint(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+
+class _POINT(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+
+_CORE_GRAPHICS = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
+_CORE_FOUNDATION = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+
+
+def _darwin_cg():
+    cg = ctypes.CDLL(_CORE_GRAPHICS)
+    cg.CGWarpMouseCursorPosition.restype = ctypes.c_int32
+    cg.CGWarpMouseCursorPosition.argtypes = [_CGPoint]
+    cg.CGAssociateMouseAndMouseCursorPosition.restype = ctypes.c_int32
+    cg.CGAssociateMouseAndMouseCursorPosition.argtypes = [ctypes.c_int32]
+    cg.CGEventCreate.restype = ctypes.c_void_p
+    cg.CGEventCreate.argtypes = [ctypes.c_void_p]
+    cg.CGEventGetLocation.restype = _CGPoint
+    cg.CGEventGetLocation.argtypes = [ctypes.c_void_p]
+    return cg
+
+
+def _darwin_cf():
+    cf = ctypes.CDLL(_CORE_FOUNDATION)
+    cf.CFRelease.restype = None
+    cf.CFRelease.argtypes = [ctypes.c_void_p]
+    return cf
+
+
+def _linux_x11():
+    x11 = ctypes.CDLL("libX11.so.6")
+    x11.XOpenDisplay.restype = ctypes.c_void_p
+    x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    x11.XDefaultScreen.restype = ctypes.c_int
+    x11.XDefaultScreen.argtypes = [ctypes.c_void_p]
+    x11.XRootWindow.restype = ctypes.c_ulong
+    x11.XRootWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    x11.XWarpPointer.restype = ctypes.c_int
+    x11.XWarpPointer.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_ulong,
+        ctypes.c_ulong,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_uint,
+        ctypes.c_uint,
+        ctypes.c_int,
+        ctypes.c_int,
+    ]
+    x11.XQueryPointer.restype = ctypes.c_int
+    x11.XQueryPointer.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_ulong,
+        ctypes.POINTER(ctypes.c_ulong),
+        ctypes.POINTER(ctypes.c_ulong),
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_uint),
+    ]
+    x11.XFlush.restype = ctypes.c_int
+    x11.XFlush.argtypes = [ctypes.c_void_p]
+    x11.XCloseDisplay.restype = ctypes.c_int
+    x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+    return x11
+
+
+def _pointer_position() -> tuple[float, float]:
+    """Return the current OS pointer position in global screen coordinates. Raises RuntimeError."""
+    try:
+        if sys.platform == "darwin":
+            cg = _darwin_cg()
+            cf = _darwin_cf()
+            ev = cg.CGEventCreate(None)
+            if not ev:
+                raise RuntimeError("CGEventCreate failed")
+            try:
+                loc = cg.CGEventGetLocation(ev)
+                return (loc.x, loc.y)
+            finally:
+                cf.CFRelease(ev)
+        if sys.platform == "win32":
+            user32 = ctypes.windll.user32
+            user32.GetCursorPos.restype = ctypes.c_int
+            user32.GetCursorPos.argtypes = [ctypes.POINTER(_POINT)]
+            pt = _POINT()
+            if user32.GetCursorPos(ctypes.byref(pt)) == 0:
+                raise RuntimeError("GetCursorPos failed")
+            return (float(pt.x), float(pt.y))
+        if sys.platform.startswith("linux"):
+            x11 = _linux_x11()
+            dpy = x11.XOpenDisplay(None)
+            if not dpy:
+                raise RuntimeError("no X11 display")
+            try:
+                root = x11.XRootWindow(dpy, x11.XDefaultScreen(dpy))
+                root_ret = ctypes.c_ulong(0)
+                child_ret = ctypes.c_ulong(0)
+                root_x, root_y = ctypes.c_int(0), ctypes.c_int(0)
+                win_x, win_y = ctypes.c_int(0), ctypes.c_int(0)
+                mask = ctypes.c_uint(0)
+                ok = x11.XQueryPointer(
+                    dpy,
+                    root,
+                    ctypes.byref(root_ret),
+                    ctypes.byref(child_ret),
+                    ctypes.byref(root_x),
+                    ctypes.byref(root_y),
+                    ctypes.byref(win_x),
+                    ctypes.byref(win_y),
+                    ctypes.byref(mask),
+                )
+                if not ok:
+                    raise RuntimeError("XQueryPointer failed (not on an X11 root window)")
+                return (float(root_x.value), float(root_y.value))
+            finally:
+                x11.XCloseDisplay(dpy)
+        raise RuntimeError(f"unsupported platform: {sys.platform}")
+    except OSError as exc:
+        raise RuntimeError(str(exc)) from exc
+
+
+def _warp_pointer(x: float, y: float) -> None:
+    """Move the OS pointer to absolute screen coordinates (x, y). Raises RuntimeError."""
+    try:
+        if sys.platform == "darwin":
+            cg = _darwin_cg()
+            if cg.CGWarpMouseCursorPosition(_CGPoint(x, y)) != 0:
+                raise RuntimeError("CGWarpMouseCursorPosition failed")
+            if cg.CGAssociateMouseAndMouseCursorPosition(ctypes.c_int32(1)) != 0:
+                raise RuntimeError("CGAssociateMouseAndMouseCursorPosition failed")
+            return
+        if sys.platform == "win32":
+            user32 = ctypes.windll.user32
+            if user32.SetCursorPos(int(x), int(y)) == 0:
+                raise RuntimeError("SetCursorPos failed")
+            return
+        if sys.platform.startswith("linux"):
+            x11 = _linux_x11()
+            dpy = x11.XOpenDisplay(None)
+            if not dpy:
+                raise RuntimeError("no X11 display")
+            try:
+                screen = x11.XDefaultScreen(dpy)
+                root = x11.XRootWindow(dpy, screen)
+                x11.XWarpPointer(dpy, 0, root, 0, 0, 0, 0, int(x), int(y))
+                x11.XFlush(dpy)
+            finally:
+                x11.XCloseDisplay(dpy)
+            return
+        raise RuntimeError(f"unsupported platform: {sys.platform}")
+    except OSError as exc:
+        raise RuntimeError(str(exc)) from exc
+
+
+_MAX_DELTA = 20000.0
+
+
+def _finite_number(label: str, value: object) -> float:
+    if isinstance(value, bool):
+        raise ValueError(f"{label} must be a number, not a boolean")
+    if not isinstance(value, (int, float, str)):
+        raise ValueError(f"{label} must be a number, got {type(value).__name__}")
+    try:
+        number = float(value)
+    except ValueError as exc:
+        raise ValueError(f"{label} must be a number: {exc}") from exc
+    if not math.isfinite(number):
+        raise ValueError(f"{label} must be finite")
+    return number
+
+
+def warp_mouse_pointer(dx: object, dy: object, scale: object = 1.0) -> None:
+    """Warp the pointer by a delta in CSS pixels, relative to its current position.
+
+    `dx`/`dy` are plain CSS-pixel offsets, so they apply identically on every
+    platform (win32 multiplies by `scale`, as its API wants device pixels).
+    Translation is platform- and browser-convention-free. Raises ValueError for
+    bad input, RuntimeError if the current position cannot be read or the warp fails.
+    """
+    fdx = _finite_number("dx", dx)
+    fdy = _finite_number("dy", dy)
+    fscale = _finite_number("scale", scale)
+    if abs(fdx) > _MAX_DELTA or abs(fdy) > _MAX_DELTA:
+        raise ValueError("dx and dy must be within ±20000")
+    if not 0.25 <= fscale <= 8.0:
+        raise ValueError("scale must be between 0.25 and 8.0")
+    cur_x, cur_y = _pointer_position()
+    if sys.platform == "win32":
+        target = (round(cur_x + fdx * fscale), round(cur_y + fdy * fscale))
+    else:
+        target = (cur_x + fdx, cur_y + fdy)
+    _warp_pointer(target[0], target[1])
+
+
+def format_running(port: int) -> str:
+    """Format a one-line status for a running server on `port`.
+
+    The URL terminates the line so terminal linkifiers do not swallow
+    trailing punctuation into the access token.
+    """
+    pid = utils.read_pid(server_pid_path(port))
+    url = None
+    try:
+        state = utils.load_yaml(server_state_path(port))
+        url = state.get("url") if isinstance(state, dict) else None
+    except Exception:
+        url = None
+    if not url:
+        url = f"http://127.0.0.1:{port}/"
+    return f"✓ Server: running (port {port}, PID {pid}), URL {url}"
+
+
+def cmd_server_status(port: int | None = None) -> None:
+    """Show status of the GUI server on a specific port or all instances."""
+    if port is not None:
+        if is_server_running(port):
+            print(format_running(port))
+        else:
+            print(f"✗ Server: stopped (port {port})")
+        return
+
+    running = _get_running_instances()
+    if not running:
+        print("✗ Server: stopped")
+        return
+    for p in running:
+        print(format_running(p))
+
+
+def exec_cmd(args: argparse.Namespace) -> None:
+    """Select 'server' subcommand to execute."""
+    match args.server_cmd:
+        case "start":
+            cmd_server_start(args.port, args.token, args.no_browser)
+        case "stop":
+            cmd_server_stop(args.port)
+        case "status":
+            cmd_server_status(args.port)
+
+
+def ingest_cli_options(subparsers: argparse._SubParsersAction) -> None:
+    """Create command subparser.
+
+    Args:
+        subparsers: The argparse subparsers collection to add the command to
+    """
+    server_parser = subparsers.add_parser(
+        "server", help="Manage the Arkai GUI browser session server"
+    )
+    server_subparsers = server_parser.add_subparsers(dest="server_cmd", required=True)
+
+    start_parser = server_subparsers.add_parser(
+        "start", help="Start the Arkai GUI server in the background"
+    )
+    start_parser.add_argument(
+        "--port", type=int, help="Port to bind (default: server.port in config or 8765)"
+    )
+    start_parser.add_argument(
+        "--token", help="Fixed access token (default: server.token in config or random)"
+    )
+    start_parser.add_argument("--no-browser", action="store_true", help="Do not open a browser tab")
+
+    stop_parser = server_subparsers.add_parser("stop", help="Stop the Arkai GUI server")
+    stop_parser.add_argument(
+        "--port", type=int, help="Port of instance to stop (or the only running instance)"
+    )
+
+    status_parser = server_subparsers.add_parser("status", help="Show Arkai GUI server status")
+    status_parser.add_argument(
+        "--port", type=int, help="Port to show status for (or all running instances)"
+    )
+
+
+def _serve(port: int) -> int:
+    """Run the HTTP server until SIGTERM/SIGINT, then tear down sessions."""
+    stop_event = threading.Event()
+
+    def _handle_signal(signum, _frame):
+        stop_event.set()
+
+    signal.signal(signal.SIGTERM, _handle_signal)
+    signal.signal(signal.SIGINT, _handle_signal)
+
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    serve_thread = threading.Thread(
+        target=server.serve_forever,
+        kwargs={"poll_interval": 0.25},
+        daemon=True,
+        name="arkai-gui-http",
+    )
+    serve_thread.start()
+    try:
+        stop_event.wait()
+    finally:
+        try:
+            MANAGER.close_all()
+        finally:
+            server.shutdown()
+            server.server_close()
+            serve_thread.join(timeout=2.0)
+    return 0
+
+
+def main():
+    global TOKEN
+    parser = argparse.ArgumentParser(description="Arkai GUI server (local only)")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--token", default=None, help="Local-only fixed token; default is random")
+    parser.add_argument("--no-browser", action="store_true")
+    args = parser.parse_args()
+
+    TOKEN = (
+        _validate_token(args.token, "--token")
+        if args.token is not None
+        else secrets.token_urlsafe(24)
+    )
+    url = _server_url(args.port, TOKEN)
+    print(f"Arkai GUI: {url}", flush=True)
+    if not args.no_browser:
+        webbrowser.open(url)
+    sys.exit(_serve(args.port))
+
+
+if __name__ == "__main__":
+    main()

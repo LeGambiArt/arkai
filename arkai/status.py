@@ -1,8 +1,9 @@
-"""Status monitoring for all servers (inference, wtmcp, vectordb)."""
+"""Status monitoring for all servers (inference, wtmcp, vectordb, GUI server)."""
 
 import argparse
 
 from arkai import inference as inference_module
+from arkai import server as server_module
 from arkai import utils
 from arkai import vectordb as vectordb_module
 from arkai import wtmcp as wtmcp_module
@@ -23,7 +24,7 @@ def ingest_cli_options(subparsers: argparse._SubParsersAction) -> None:
 
 
 def cmd_status() -> None:
-    """Show status of all servers (inference, wtmcp, vectordb)."""
+    """Show status of all servers (inference, wtmcp, vectordb, GUI server)."""
     utils.info("=== arkai Server Status ===\n")
 
     # Check inference server
@@ -84,3 +85,12 @@ def cmd_status() -> None:
             utils.info("  (state file error)\n")
     else:
         utils.info("✗ Vectordb: stopped\n")
+
+    # Check Arkai GUI server(s)
+    running_ports = server_module._get_running_instances()
+    if running_ports:
+        for port in running_ports:
+            utils.info(server_module.format_running(port))
+        utils.info("")
+    else:
+        utils.info("✗ Server: stopped\n")

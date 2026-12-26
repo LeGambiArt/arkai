@@ -1,0 +1,2267 @@
+/* Arkai GUI frontend */
+'use strict';
+
+const token = new URLSearchParams(location.search).get('token') || '';
+history.replaceState(null, '', location.pathname);
+
+const tilesEl = document.getElementById('tiles');
+const connEl = document.getElementById('conn');
+const dialog = document.getElementById('new-session-dialog');
+const form = document.getElementById('new-session-form');
+const projectInput = document.getElementById('ns-project');
+const agentSelect = document.getElementById('ns-agent');
+const nameInput = document.getElementById('ns-name');
+const resetInput = document.getElementById('ns-reset');
+const configBox = document.getElementById('ns-config');
+const startBtn = document.getElementById('ns-start');
+const cancelBtn = document.getElementById('ns-cancel');
+const browseBtn = document.getElementById('ns-browse');
+const credBox = document.getElementById('ns-credentials');
+const credText = document.getElementById('ns-credentials-text');
+const unlockBtn = document.getElementById('ns-unlock');
+const forgetBtn = document.getElementById('ns-forget');
+const newBtn = document.getElementById('new-session-btn');
+const projectConfigBtn = document.getElementById('ns-project-config');
+const projectConfigNote = document.getElementById('ns-project-config-note');
+const tileTemplate = document.getElementById('tile-template');
+
+const sessions = new Map(); // id -> {tile, term, fitAddon, eventSource, status}
+const dockState = new Map(); // sessionId -> 'left' | 'right' | 'top' | 'bottom'; insertion order = dock order per edge
+let activeId = null;
+function setActive(id) {
+  if (activeId === id) return;
+  for (const [sid, s] of sessions) s.tile.classList.toggle('active', sid === id);
+  activeId = id;
+}
+
+// Ctrl+Alt+Arrow is ours by definition (macOS swallows plain Ctrl+Arrow; GNOME
+// swallows Ctrl+Alt, see docs). Shift/Meta variants stay with xterm.
+function isNavCombo(e) {
+  return ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)
+    && e.ctrlKey && e.altKey && !e.shiftKey && !e.metaKey;
+}
+
+// Last pointer position in viewport CSS coordinates, refreshed by pointermove. We do NOT
+// use screenX/screenY here: their multi-monitor coordinate conventions differ across
+// browsers on macOS, and mixing them with Quartz coordinates teleported the pointer to
+// the wrong display. The warp translates the OS cursor by the same viewport delta, which
+// is convention-free. Scroll/resize invalidates the pointer→viewport mapping: without a
+// fresh pointermove we no longer know where the pointer is, so the warp is skipped
+// (keyboard focus still moves).
+let lastPointerPos = null;
+window.addEventListener('pointermove', (e) => { lastPointerPos = { x: e.clientX, y: e.clientY }; }, true);
+window.addEventListener('scroll', () => { lastPointerPos = null; }, true);
+window.addEventListener('resize', () => { lastPointerPos = null; });
+
+// Directional tile navigation: direction from top-left corners (per spec), nearest by
+// primary-axis distance with secondary-axis penalty; pointer warps to the new tile's center.
+const ARROW_DIRS = {
+  ArrowRight: { sign: 'x', primary: 1, secondary: 'y' },
+  ArrowLeft:  { sign: 'x', primary: -1, secondary: 'y' },
+  ArrowDown:  { sign: 'y', primary: 1, secondary: 'x' },
+  ArrowUp:    { sign: 'y', primary: -1, secondary: 'x' },
+};
+function navigateToTile(key) {
+  const cur = activeId ? sessions.get(activeId) : null;
+  const tiles = [...tilesEl.querySelectorAll('.tile')];
+  if (!cur || tiles.length < 2) return;
+  const curRect = cur.tile.getBoundingClientRect();
+  const d = ARROW_DIRS[key];
+  let best = null, bestScore = Infinity;
+  for (const tile of tiles) {
+    if (tile === cur.tile) continue;
+    const r = tile.getBoundingClientRect();
+    const primary = d.sign === 'x' ? r.left - curRect.left : r.top - curRect.top;
+    if (d.primary > 0 ? primary <= 1 : primary >= -1) continue; // must lie strictly in that direction
+    const secondary = d.sign === 'x' ? r.top - curRect.top : r.left - curRect.left;
+    const score = Math.abs(primary) + 2 * Math.abs(secondary);
+    if (score < bestScore) { bestScore = score; best = tile; } // strict < keeps DOM order on ties
+  }
+  if (!best) return; // grid edge: no-op (key already swallowed by preventDefault)
+  const id = best.dataset.sessionId;
+  setActive(id);
+  const entry = sessions.get(id);
+  if (entry && entry.term) entry.term.focus();
+  if (!lastPointerPos) return; // pointer position unknown (page hasn't seen it move): focus moved, pointer stays
+  // Warp the OS pointer to the target's center. Send a viewport-relative DELTA from the
+  // last known pointer position: translating by the same offset on every platform avoids
+  // relying on screenX/screenY conventions (they differ across browsers on macOS
+  // multi-monitor setups and were warping the pointer to the wrong display).
+  const r = best.getBoundingClientRect();
+  const center = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  const dx = center.x - lastPointerPos.x;
+  const dy = center.y - lastPointerPos.y;
+  fetch(api('/api/mouse/warp'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dx, dy, scale: window.devicePixelRatio || 1 }),
+  }).then((res) => {
+    if (res.ok) lastPointerPos = center;
+  }).catch(() => console.warn('mouse warp failed: pointer left in place'));
+}
+
+// Capture-phase delegation on the grid: runs before any target handler can
+// stopPropagation, covers mouse trips and keyboard focus alike.
+function tileIdFromEvent(e) {
+  const t = e.target && e.target.closest ? e.target.closest('.tile') : null;
+  return t ? t.dataset.sessionId : null;
+}
+['pointerdown', 'mousedown', 'focusin'].forEach((type) => {
+  tilesEl.addEventListener(type, (e) => {
+    const id = tileIdFromEvent(e);
+    if (id) setActive(id);
+  }, true);
+});
+
+// Focus follows mouse: pointer entering a tile makes it active and focuses its terminal.
+tilesEl.addEventListener('pointerover', (e) => {
+  const tile = e.target && e.target.closest ? e.target.closest('.tile') : null;
+  if (!tile) return;
+  if (e.relatedTarget && tile.contains(e.relatedTarget)) return; // moving inside the tile
+  if (drag) return; // never change focus mid-drag (ghost is pointer-events:none)
+  const id = tile.dataset.sessionId;
+  setActive(id);
+  const entry = sessions.get(id);
+  if (entry && entry.term) entry.term.focus();
+});
+
+/* ---------- drag to dock ---------- */
+
+let drag = null; // { id, tile, pointerId, startX, startY, active, candidate }
+let ghostEl = null;
+let previewEl = null;
+
+function ensureDragElements() {
+  if (!ghostEl) {
+    ghostEl = document.createElement('div');
+    ghostEl.className = 'drag-ghost';
+    ghostEl.hidden = true;
+    tilesEl.appendChild(ghostEl);
+  }
+  if (!previewEl) {
+    previewEl = document.createElement('div');
+    previewEl.className = 'dock-preview';
+    previewEl.hidden = true;
+    tilesEl.appendChild(previewEl);
+  }
+}
+
+// Edge candidate for pointer position p vs the #tiles bounding rect.
+function edgeCandidate(px, py) {
+  const r = tilesEl.getBoundingClientRect();
+  const dists = { left: px - r.left, right: r.right - px, top: py - r.top, bottom: r.bottom - py };
+  let best = null, bestDist = Infinity;
+  for (const edge of ['left', 'right', 'top', 'bottom']) {
+    if (dists[edge] < bestDist) { bestDist = dists[edge]; best = edge; }
+  }
+  return bestDist <= EDGE_ZONE ? best : null;
+}
+
+// Rect the dragged tile would occupy if docked to `candidate`, in #tiles-local coords.
+function trialDockRect(id, candidate) {
+  const trials = [...tilesEl.querySelectorAll('.tile')];
+  const trialDocks = new Map(dockState);
+  trialDocks.delete(id);
+  trialDocks.set(id, candidate);
+  const map = computeAssignments(trials, trialDocks);
+  for (const [tile, r] of map) {
+    if (tile.dataset.sessionId === id) {
+      return { x: r.x + GAP / 2, y: r.y + GAP / 2, w: Math.max(0, r.w - GAP), h: Math.max(0, r.h - GAP) };
+    }
+  }
+  return null;
+}
+
+function endDrag(commit) {
+  if (!drag) return;
+  const { id, active, candidate } = drag;
+  if (active) {
+    if (commit) {
+      dockState.delete(id);
+      if (candidate) dockState.set(id, candidate); // re-insert so a re-dock goes last in dock order
+    }
+    if (ghostEl) ghostEl.hidden = true;
+    if (previewEl) previewEl.hidden = true;
+    document.body.classList.remove('is-dragging');
+    updateGrid();
+  }
+  drag = null;
+}
+
+tilesEl.addEventListener('pointerdown', (e) => {
+  if (!e.isPrimary || e.button !== 0) return;
+  if (drag) endDrag(false); // recover from a lost pointerup (released outside the window)
+  const bar = e.target.closest ? e.target.closest('.tile-bar') : null;
+  if (!bar) return;
+  if (e.target.closest('button')) return; // close button etc. stay clickable
+  const tile = bar.closest('.tile');
+  if (!tile) return;
+  drag = { id: tile.dataset.sessionId, tile, pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, active: false, candidate: null };
+});
+
+window.addEventListener('pointermove', (e) => {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  if (!drag.active) {
+    const dx = e.clientX - drag.startX, dy = e.clientY - drag.startY;
+    if (Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
+    drag.active = true;
+    document.body.classList.add('is-dragging');
+    ensureDragElements();
+    ghostEl.textContent = drag.tile.querySelector('.tile-title').textContent;
+    ghostEl.hidden = false;
+  }
+  const tilesRect = tilesEl.getBoundingClientRect();
+  ghostEl.style.left = `${e.clientX - tilesRect.left}px`;
+  ghostEl.style.top = `${e.clientY - tilesRect.top}px`;
+  const candidate = edgeCandidate(e.clientX, e.clientY);
+  drag.candidate = candidate;
+  if (candidate) {
+    const r = trialDockRect(drag.id, candidate);
+    if (r) {
+      previewEl.style.left = `${r.x}px`;
+      previewEl.style.top = `${r.y}px`;
+      previewEl.style.width = `${r.w}px`;
+      previewEl.style.height = `${r.h}px`;
+      previewEl.hidden = false;
+    }
+  } else {
+    previewEl.hidden = true;
+  }
+});
+
+window.addEventListener('pointerup', (e) => {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  endDrag(true);
+});
+
+window.addEventListener('pointercancel', (e) => {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  endDrag(false);
+});
+
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && drag) { endDrag(false); return; }
+  if (!isNavCombo(e)) return;       // Ctrl+Alt only
+  if (drag) return;                 // never navigate mid-drag
+  if ((dialog && dialog.open) || (settingsDialog && settingsDialog.open)) return; // modal open: let native control handle it
+  e.preventDefault();               // swallow combo so nothing else sees it
+  e.stopPropagation();
+  navigateToTile(e.key);
+});
+
+function api(path) {
+  const sep = path.includes('?') ? '&' : '?';
+  return `${path}${sep}token=${encodeURIComponent(token)}`;
+}
+
+async function fetchJSON(path, options) {
+  const res = await fetch(api(path), options);
+  let body = null;
+  try { body = await res.json(); } catch (_) { /* no body */ }
+  return { res, body };
+}
+
+function setConn(ok) {
+  connEl.textContent = ok ? 'connected' : 'disconnected';
+  connEl.classList.toggle('conn-ok', ok);
+  connEl.classList.toggle('conn-bad', !ok);
+}
+
+const GAP = 8; // matches #tiles padding/gap feel; each tile is positioned within padding
+const EDGE_ZONE = 48; // px from container edge that arms an edge candidate
+const DRAG_THRESHOLD = 5; // px before a press becomes a drag
+
+// Binary-space-partition inside `rect`: repeatedly split the largest-area rect
+// in half along its longer axis until each rect holds one tile. Assigns cells
+// to `tiles` (DOM order) in split (dwindle) order and writes them into `assign`:
+// each split replaces a rect with its two halves in place, so the newest tile
+// lands in the most recently created half.
+function bspRect(tiles, rect, assign) {
+  const n = tiles.length;
+  if (n === 0) return;
+  if (n === 1) {
+    assign.set(tiles[0], { x: rect.x, y: rect.y, w: rect.w, h: rect.h });
+    return;
+  }
+  // Start with one rectangle, then repeatedly split the rectangle
+  // with the largest area in half along its longer axis until each rect holds one tile.
+  let rects = [{ x: rect.x, y: rect.y, w: rect.w, h: rect.h }];
+  while (rects.length < n) {
+    // pick largest-area rect to split
+    let idx = 0, best = -1;
+    for (let i = 0; i < rects.length; i++) {
+      const a = rects[i].w * rects[i].h;
+      if (a > best) { best = a; idx = i; }
+    }
+    const r = rects[idx];
+    let first, second;
+    if (r.w >= r.h) {
+      const half = r.w / 2;
+      first = { x: r.x, y: r.y, w: half, h: r.h };
+      second = { x: r.x + half, y: r.y, w: r.w - half, h: r.h };
+    } else {
+      const half = r.h / 2;
+      first = { x: r.x, y: r.y, w: r.w, h: half };
+      second = { x: r.x, y: r.y + half, w: r.w, h: r.h - half };
+    }
+    rects.splice(idx, 1, first, second);
+  }
+  for (let i = 0; i < n; i++) {
+    assign.set(tiles[i], rects[i]);
+  }
+}
+
+// Compute the outer cell rect for every tile given the dock map.
+// The usable area is divided into equal slots along each axis: every docked
+// edge gets one slot (top / bottom / left / right) and the rest of the axis
+// (or the whole axis when no such edge is docked) is one more slot. A slot
+// with no tiles collapses. Undocked tiles BSP-tile the center slot; docked
+// strips split their slot evenly along the stack axis. The usable area is
+// always fully covered; no client-area space is left empty.
+// Returns Map(tile -> {x, y, w, h}).
+function computeAssignments(tiles, docks) {
+  const assign = new Map();
+  const u = {
+    x: GAP,
+    y: GAP,
+    w: Math.max(0, tilesEl.clientWidth - 2 * GAP),
+    h: Math.max(0, tilesEl.clientHeight - 2 * GAP),
+  };
+  const left = [], right = [], top = [], bottom = [], undocked = [];
+  for (const tile of tiles) {
+    const edge = docks.get(tile.dataset.sessionId);
+    if (edge === 'left') left.push(tile);
+    else if (edge === 'right') right.push(tile);
+    else if (edge === 'top') top.push(tile);
+    else if (edge === 'bottom') bottom.push(tile);
+    else undocked.push(tile);
+  }
+  const rows = (top.length ? 1 : 0) + (bottom.length ? 1 : 0) + ((undocked.length || left.length || right.length) ? 1 : 0);
+  const rowH = rows ? u.h / rows : 0;
+  const topH = top.length ? rowH : 0;
+  const bottomH = bottom.length ? rowH : 0;
+  const bandY = u.y + topH;
+  const bandH = Math.max(0, u.h - topH - bottomH);
+  const cols = (left.length ? 1 : 0) + (right.length ? 1 : 0) + (undocked.length ? 1 : 0);
+  const colW = cols ? u.w / cols : 0;
+  const leftW = left.length ? colW : 0;
+  const rightW = right.length ? colW : 0;
+  const rightX = u.x + u.w - rightW;
+  // Split each strip evenly along its stack axis; gaps come from placement insets.
+  if (top.length) {
+    const cellW = u.w / top.length;
+    top.forEach((tile, i) => assign.set(tile, { x: u.x + i * cellW, y: u.y, w: cellW, h: topH }));
+  }
+  if (bottom.length) {
+    const cellW = u.w / bottom.length;
+    bottom.forEach((tile, i) => assign.set(tile, { x: u.x + i * cellW, y: u.y + u.h - bottomH, w: cellW, h: bottomH }));
+  }
+  if (left.length) {
+    const cellH = bandH / left.length;
+    left.forEach((tile, i) => assign.set(tile, { x: u.x, y: bandY + i * cellH, w: leftW, h: cellH }));
+  }
+  if (right.length) {
+    const cellH = bandH / right.length;
+    right.forEach((tile, i) => assign.set(tile, { x: rightX, y: bandY + i * cellH, w: rightW, h: cellH }));
+  }
+  // Remainder for the BSP layout of undocked tiles.
+  const remainder = { x: u.x + leftW, y: bandY, w: Math.max(0, u.w - leftW - rightW), h: bandH };
+  if (undocked.length) bspRect(undocked, remainder, assign);
+  return assign;
+}
+
+function layout() {
+  const tiles = [...tilesEl.querySelectorAll('.tile')];
+  const map = computeAssignments(tiles, dockState);
+  for (const [tile, r] of map) {
+    place(tile, r.x + GAP / 2, r.y + GAP / 2, Math.max(0, r.w - GAP), Math.max(0, r.h - GAP));
+  }
+}
+
+function place(tile, x, y, w, h) {
+  tile.style.left = `${x}px`;
+  tile.style.top = `${y}px`;
+  tile.style.width = `${w}px`;
+  tile.style.height = `${h}px`;
+}
+
+function updateGrid() {
+  layout();
+}
+
+window.addEventListener('resize', () => layout());
+
+/* ---------- health / connection indicator ---------- */
+
+async function pollHealth() {
+  try {
+    const { res } = await fetchJSON('/api/health');
+    setConn(res.ok);
+  } catch (_) {
+    setConn(false);
+  }
+}
+setInterval(pollHealth, 5000);
+
+/* ---------- new session dialog ---------- */
+
+let configTimer = null;
+let configOk = false;
+let configSeq = 0;
+
+function resetDialog() {
+  projectInput.value = '';
+  nameInput.value = '';
+  resetInput.checked = false;
+  resetInput.disabled = false;
+  agentSelect.innerHTML = '';
+  agentSelect.disabled = true;
+  configBox.textContent = 'Enter a project path to detect configuration.';
+  configBox.classList.remove('error');
+  credBox.hidden = true;
+  configOk = false;
+  startBtn.disabled = true;
+  projectConfigBtn.disabled = true;
+  projectConfigNote.textContent = '';
+}
+
+function showConfigError(msg) {
+  configBox.textContent = msg;
+  configBox.classList.add('error');
+  credBox.hidden = true;
+  agentSelect.innerHTML = '';
+  agentSelect.disabled = true;
+  configOk = false;
+  startBtn.disabled = true;
+  projectConfigBtn.disabled = true;
+  projectConfigNote.textContent = '';
+}
+
+async function loadConfig() {
+  const project = projectInput.value.trim();
+  if (!project) { resetDialog(); return; }
+  const seq = ++configSeq;
+  try {
+    const { res, body } = await fetchJSON(`/api/config?project=${encodeURIComponent(project)}`);
+    if (seq !== configSeq) return; // stale response; a newer lookup is in flight
+    if (!res.ok) {
+      showConfigError((body && body.error) || `config lookup failed (${res.status})`);
+      return;
+    }
+    configBox.classList.remove('error');
+    configBox.textContent =
+      `Default agent: ${body.default_agent}\n` +
+      `agent.mode: ${body.agent_mode}\n` +
+      `sandbox: ${body.sandbox_enabled ? 'enabled' : 'disabled'}\n` +
+      `wtmcp: ${body.wtmcp_enabled ? 'enabled' : 'disabled'}`;
+    renderCredentials(body.cloud_credentials);
+    agentSelect.innerHTML = '';
+    for (const agent of body.valid_agents) {
+      const opt = document.createElement('option');
+      opt.value = agent;
+      opt.textContent = agent;
+      if (agent === body.default_agent) opt.selected = true;
+      agentSelect.appendChild(opt);
+    }
+    agentSelect.disabled = false;
+    configOk = true;
+    startBtn.disabled = false;
+    projectConfigBtn.disabled = false;
+    projectConfigNote.textContent = 'Writes .arkai.yaml in the project';
+  } catch (err) {
+    if (seq !== configSeq) return;
+    showConfigError(`config lookup failed: ${err}`);
+  }
+}
+
+function renderCredentials(cred) {
+  if (!cred) { credBox.hidden = true; return; }
+  const providers = Array.isArray(cred.providers) ? cred.providers : [];
+  if (providers.length === 0 && !cred.error) { credBox.hidden = true; return; }
+  credBox.hidden = false;
+  const keychainProviders = providers.filter((p) => p.source === 'keychain');
+  const cachedKeychain = keychainProviders.filter((p) => p.cached).length;
+  const uncachedKeychain = keychainProviders.length - cachedKeychain;
+  if (cred.cache_enabled === false) {
+    credText.textContent = 'Credential caching disabled (server.cache_credentials: false)';
+    unlockBtn.disabled = true;
+    forgetBtn.disabled = true;
+    return;
+  }
+  if (cred.error) {
+    credText.textContent = `Cloud config error: ${cred.error}`;
+    unlockBtn.disabled = true;
+    forgetBtn.disabled = (cred.cached_count || 0) === 0;
+    return;
+  }
+  credText.textContent = `Cloud credentials: ${cachedKeychain} of ${keychainProviders.length} providers cached`;
+  unlockBtn.disabled = uncachedKeychain === 0;
+  forgetBtn.disabled = (cred.cached_count || 0) === 0;
+}
+
+unlockBtn.addEventListener('click', async () => {
+  unlockBtn.disabled = true;
+  try {
+    const { res, body } = await fetchJSON('/api/credentials/unlock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project: projectInput.value.trim() }),
+    });
+    if (!res.ok) {
+      showToast((body && body.error) || `unlock failed (${res.status})`);
+      return;
+    }
+    if (body && Array.isArray(body.failed) && body.failed.length > 0) {
+      const first = body.failed[0];
+      showToast(`Unlock failed for ${first.provider_id}: ${first.message}`);
+      return;
+    }
+    const unlocked = (body && body.unlocked) || [];
+    const already = (body && body.already_cached) || [];
+    showToast(`Unlocked: ${unlocked.length ? unlocked.join(', ') : 'none missing'}; already cached: ${already.length ? already.join(', ') : 'none'}`);
+  } catch (err) {
+    showToast(`unlock failed: ${err}`);
+  } finally {
+    loadConfig();
+  }
+});
+
+forgetBtn.addEventListener('click', async () => {
+  forgetBtn.disabled = true;
+  try {
+    const { res, body } = await fetchJSON('/api/credentials/forget', { method: 'POST' });
+    if (!res.ok) {
+      showToast((body && body.error) || `forget failed (${res.status})`);
+      return;
+    }
+    showToast(`Forgot ${(body && body.cleared) || 0} cached credential(s)`);
+  } catch (err) {
+    showToast(`forget failed: ${err}`);
+  } finally {
+    loadConfig();
+  }
+});
+
+browseBtn.addEventListener('click', async () => {
+  browseBtn.disabled = true;
+  try {
+    const { res, body } = await fetchJSON('/api/pick-directory', { method: 'POST' });
+    if (!res.ok) {
+      showConfigError((body && body.error) || `folder picker unavailable (${res.status})`);
+      return;
+    }
+    if (body && body.cancelled) return;
+    if (body && body.path) {
+      projectInput.value = body.path;
+      clearTimeout(configTimer);
+      loadConfig();
+    }
+  } catch (err) {
+    showConfigError(`folder picker failed: ${err}`);
+  } finally {
+    browseBtn.disabled = false;
+  }
+});
+
+projectInput.addEventListener('input', () => {
+  clearTimeout(configTimer);
+  configTimer = setTimeout(loadConfig, 250);
+});
+
+newBtn.addEventListener('click', () => {
+  resetDialog();
+  dialog.showModal();
+  projectInput.focus();
+});
+cancelBtn.addEventListener('click', () => dialog.close());
+nameInput.addEventListener('input', () => {
+  const hasName = !!nameInput.value.trim();
+  resetInput.disabled = hasName;
+  if (hasName) resetInput.checked = false;
+});
+
+form.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  if (!configOk) return;
+  startBtn.disabled = true;
+  const project = projectInput.value.trim();
+  const agent = agentSelect.value;
+  const name = nameInput.value.trim();
+  // Build and lay out the tile first so the agent's PTY is born with the
+  // fitted size instead of a server-side default it has to correct later.
+  const prepared = prepareTile(project, agent, name);
+  try {
+    const payload = { project, agent, name };
+    if (resetInput.checked && !name) payload.reset_session = true;
+    if (prepared.cols !== null && prepared.rows !== null) {
+      payload.cols = prepared.cols;
+      payload.rows = prepared.rows;
+    }
+    const { res, body } = await fetchJSON('/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      prepared.dispose();
+      showConfigError((body && body.error) || `failed to start session (${res.status})`);
+      startBtn.disabled = false;
+      return;
+    }
+    dialog.close();
+    createTile({ ...body, _prepared: prepared });
+  } catch (err) {
+    prepared.dispose();
+    showConfigError(`failed to start session: ${err}`);
+    startBtn.disabled = false;
+  }
+});
+
+/* ---------- tiles ---------- */
+
+function basename(p) {
+  const parts = String(p).split('/').filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : p;
+}
+
+function disposeTile(entry) {
+  if (entry.resizeObserver) entry.resizeObserver.disconnect();
+  if (entry.windowResize) window.removeEventListener('resize', entry.windowResize);
+  if (entry.eventSource) entry.eventSource.close();
+  dockState.delete(entry.tile.dataset.sessionId);
+  sessions.delete(entry.tile.dataset.sessionId);
+  entry.tile.remove();
+  if (activeId === entry.tile.dataset.sessionId) {
+    activeId = null;
+    const next = sessions.keys().next().value;
+    if (next !== undefined) setActive(next);
+  }
+  updateGrid();
+}
+
+function setStatus(entry, status) {
+  entry.status = status;
+  const pill = entry.tile.querySelector('.pill');
+  pill.textContent = status;
+  pill.className = `pill pill-${status}`;
+  if (status !== 'running') {
+    entry.tile.classList.add('read-only');
+    entry.term.options.disableStdin = true;
+    // A terminated session's tile is disposed rather than kept read-only.
+    disposeTile(entry);
+  }
+}
+
+// Build a tile, lay it out and open its xterm without contacting the server.
+// Returns { tile, term, fitAddon, termHost, cols, rows, dispose }. cols/rows
+// are the fitted dimensions; they may be null when the addon cannot measure
+// yet (e.g. hidden tab), in which case the caller omits them.
+function prepareTile(project, agent, name) {
+  const frag = tileTemplate.content.cloneNode(true);
+  const tile = frag.querySelector('.tile');
+  tile.dataset.sessionId = ''; // not known until the server accepts the session
+  tile.querySelector('.tile-title').textContent = basename(project);
+  tile.querySelector('.tile-title').title = project;
+  tile.querySelector('.tile-agent').textContent = agent + (name ? ` · ${name}` : '');
+  const body = tile.querySelector('.tile-body');
+  const termHost = document.createElement('div');
+  termHost.className = 'term-host';
+  body.appendChild(termHost);
+  tilesEl.appendChild(tile);
+  updateGrid();
+
+  const term = new Terminal({
+    fontFamily: 'Menlo, Monaco, "Courier New", monospace',
+    fontSize: 16,
+    cursorBlink: true,
+    allowProposedApi: true,
+  });
+  const fitAddon = new FitAddon.FitAddon();
+  term.loadAddon(fitAddon);
+  term.open(termHost);
+  // Decline our nav combo before xterm processes/cancels it, so the keydown
+  // reaches the window-level listener (xterm would otherwise stopPropagation).
+  term.attachCustomKeyEventHandler((e) => !(e.type === 'keydown' && isNavCombo(e)));
+  let cols = null, rows = null;
+  try { fitAddon.fit(); cols = term.cols; rows = term.rows; } catch (_) { /* not laid out yet */ }
+
+  const dispose = () => {
+    tile.remove();
+    updateGrid();
+    try { term.dispose(); } catch (_) { /* already gone */ }
+  };
+
+  return { tile, term, fitAddon, termHost, cols, rows, dispose };
+}
+
+function createTile(session) {
+  const fromPrepare = !!session._prepared;
+  const prepared = session._prepared || prepareTile(session.project, session.agent, session.name);
+  const { tile, term, fitAddon, termHost } = prepared;
+  delete session._prepared;
+  tile.dataset.sessionId = session.id;
+
+  // A tile prepared for a new session already told the server its fitted
+  // size at creation; a restored tile's PTY has unknown size, so force the
+  // first sendResize() to report it even though it "hasn't changed" locally.
+  const entry = { tile, term, fitAddon, status: 'running', eventSource: null,
+    lastCols: fromPrepare ? prepared.cols : null,
+    lastRows: fromPrepare ? prepared.rows : null };
+  sessions.set(session.id, entry);
+  if (activeId === null) setActive(session.id); else tile.classList.remove('active');
+
+  const es = new EventSource(api(`/api/sessions/${session.id}/events`));
+  entry.eventSource = es;
+  es.addEventListener('output', (e) => {
+    try { term.write(JSON.parse(e.data).data); } catch (_) { /* ignore malformed frame */ }
+  });
+  es.addEventListener('exit', (e) => {
+    let code = null;
+    try { code = JSON.parse(e.data).code; } catch (_) { /* ignore */ }
+    term.write(`\r\n\x1b[2m[process exited code ${code}]\x1b[0m\r\n`);
+    if (entry.status !== 'closed') setStatus(entry, 'exited');
+    es.close();
+  });
+  es.onerror = () => {
+    if (entry.status === 'running') setConn(false);
+  };
+
+  term.onData((data) => {
+    if (entry.status !== 'running') return;
+    fetch(api(`/api/sessions/${session.id}/input`), { method: 'POST', body: data }).catch(() => setConn(false));
+  });
+
+  const sendResize = () => {
+    try { fitAddon.fit(); } catch (_) { return; }
+    if (term.cols !== entry.lastCols || term.rows !== entry.lastRows) {
+      entry.lastCols = term.cols;
+      entry.lastRows = term.rows;
+      fetch(api(`/api/sessions/${session.id}/resize`), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cols: term.cols, rows: term.rows }),
+      }).catch(() => {});
+    }
+  };
+  const ro = new ResizeObserver(() => sendResize());
+  ro.observe(termHost);
+  window.addEventListener('resize', sendResize);
+  entry.resizeObserver = ro;
+  entry.windowResize = sendResize;
+  // initial resize after layout
+  requestAnimationFrame(sendResize);
+
+  tile.querySelector('.tile-close').addEventListener('click', async () => {
+    if (!confirm(`Close session for ${basename(session.project)}? The agent process will be terminated.`)) return;
+    let closed = false;
+    try {
+      const res = await fetch(api(`/api/sessions/${session.id}/close`), { method: 'POST' });
+      closed = res.ok;
+    } catch (_) { /* server unreachable */ }
+    if (!closed) {
+      term.write('\r\n\x1b[2m[close failed; session still running]\x1b[0m\r\n');
+      return;
+    }
+    term.write('\r\n\x1b[2m[session closed]\x1b[0m\r\n');
+    setStatus(entry, 'closed');
+  });
+}
+
+/* ---------- reconnect: rebuild tiles from server state ---------- */
+
+async function restoreSessions() {
+  try {
+    const { res, body } = await fetchJSON('/api/sessions');
+    if (!res.ok) return;
+    for (const s of body.sessions) {
+      if (s.status !== 'running') continue; // terminated sessions leave no tile behind
+      if (!sessions.has(s.id)) {
+        createTile(s);
+      } else {
+        const entry = sessions.get(s.id);
+        if (s.status !== entry.status) setStatus(entry, s.status);
+      }
+    }
+  } catch (_) { /* ignore */ }
+}
+
+pollHealth();
+restoreSessions();
+
+/* ---------- settings (global configuration) ---------- */
+
+const settingsBtn = document.getElementById('settings-btn');
+const settingsDialog = document.getElementById('settings-dialog');
+const settingsForm = document.getElementById('settings-form');
+const settingsPath = document.getElementById('settings-path');
+const settingsBanner = document.getElementById('settings-banner');
+const settingsTabs = document.getElementById('settings-tabs');
+const settingsPanels = document.getElementById('settings-panels');
+settingsPanels.addEventListener('input', autoCheckIncludeFromEvent, true);
+settingsPanels.addEventListener('change', autoCheckIncludeFromEvent, true);
+settingsPanels.addEventListener('click', autoCheckIncludeFromEvent, true);
+const settingsErrors = document.getElementById('settings-errors');
+const settingsSave = document.getElementById('settings-save');
+const settingsCancel = document.getElementById('settings-cancel');
+const settingsClose = document.getElementById('settings-close');
+const toastEl = document.getElementById('toast');
+const settingsTitle = document.getElementById('settings-title');
+
+let settingsState = null; // { mode: 'global'|'project', project, hash, config, custom: [{key, yaml}], schema, path, tab }
+let settingsOpenArgs = { mode: 'global', project: null };
+
+function inProjectMode() { return !!settingsState && settingsState.mode === 'project'; }
+
+function hasProjectValue(key) { return nestedGet(settingsState.config, key) !== undefined; }
+
+function effectiveValue(field, target) {
+  const raw = currentValue(field.key, target);
+  if (raw !== undefined) return raw;
+  const d = field.default; // from schema; null/undefined means "no built-in default"
+  return (d === null || d === undefined) ? undefined : d;
+}
+
+function isEmptyValue(v) {
+  return v === undefined || v === null || v === ''
+    || (Array.isArray(v) && v.length === 0)
+    || (!Array.isArray(v) && v !== null && typeof v === 'object' && Object.keys(v).length === 0);
+}
+
+function includeKeyChecked(key) {
+  const el = settingsPanels.querySelector(`.include-key[data-key="${CSS.escape(key)}"]`);
+  return !!el && el.checked;
+}
+
+/*
+ * In project mode, editing a field checks its "Save to project" box automatically.
+ * Covers scalar rows, whole collections (any edit inside a collection checks the
+ * collection box) and custom keys. Clicks on the include toggles themselves are
+ * ignored so unchecking is possible.
+ */
+function autoCheckIncludeFromEvent(ev) {
+  if (!inProjectMode()) return;
+  const target = ev.target;
+  if (!(target instanceof Element)) return;
+  if (target.closest('.clear-key')) return;
+  if (target.closest('.include-toggle') || target.classList.contains('include-key')) return;
+  const fieldRow = target.closest('.field-row');
+  if (fieldRow) {
+    const box = fieldRow.querySelector('.include-key[data-key]');
+    if (box) box.checked = true;
+    return;
+  }
+  const collection = target.closest('.collection');
+  if (collection) {
+    const box = collection.querySelector('.include-key[data-key]');
+    if (box) box.checked = true;
+    return;
+  }
+  const customRow = target.closest('.custom-row');
+  if (customRow) {
+    const box = customRow.querySelector('.include-key.custom-include');
+    if (box) box.checked = true;
+  }
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function sanitizeKey(key) { return key.replace(/[^A-Za-z0-9_]/g, '-'); }
+
+function nestedGet(d, key) {
+  let cur = d;
+  for (const part of key.split('.')) {
+    if (cur == null || typeof cur !== 'object' || !(part in cur)) return undefined;
+    cur = cur[part];
+  }
+  return cur;
+}
+
+function nestedSet(d, key, value) {
+  const parts = key.split('.');
+  let cur = d;
+  for (const part of parts.slice(0, -1)) {
+    if (typeof cur[part] !== 'object' || cur[part] === null || Array.isArray(cur[part])) cur[part] = {};
+    cur = cur[part];
+  }
+  cur[parts[parts.length - 1]] = value;
+}
+
+function nestedDelete(d, key) {
+  const parts = key.split('.');
+  const chain = [d];
+  for (const part of parts.slice(0, -1)) {
+    if (typeof chain[chain.length - 1]?.[part] !== 'object' || chain[chain.length - 1]?.[part] === null) return;
+    chain.push(chain[chain.length - 1][part]);
+  }
+  const last = chain[chain.length - 1];
+  if (!(parts[parts.length - 1] in last)) return;
+  delete last[parts[parts.length - 1]];
+  for (let i = chain.length - 1; i > 0; i--) {
+    if (Object.keys(chain[i]).length === 0) delete chain[i - 1][parts[i - 1]];
+    else break;
+  }
+}
+
+function structuredCloneSafe(v) { return v === undefined ? {} : JSON.parse(JSON.stringify(v)); }
+
+function selectedProjectConfig(state) {
+  const out = {};
+  for (const group of state.schema.groups) {
+    for (const field of group.fields) {
+      if (!includeKeyChecked(field.key)) continue;
+      const v = effectiveValue(field, state.config); // raw ?? schema default
+      if (isEmptyValue(v)) continue;
+      nestedSet(out, field.key, structuredCloneSafe(v));
+    }
+  }
+  for (const c of state.schema.collections) {
+    if (!includeKeyChecked(c.prefix)) continue;
+    const v = nestedGet(state.config, c.prefix);
+    if (isEmptyValue(v)) continue;
+    nestedSet(out, c.prefix, structuredCloneSafe(v));
+  }
+  return out;
+}
+
+function showToast(msg) {
+  toastEl.textContent = msg;
+  toastEl.hidden = false;
+  requestAnimationFrame(() => toastEl.classList.add('show'));
+  setTimeout(() => { toastEl.classList.remove('show'); setTimeout(() => { toastEl.hidden = true; }, 250); }, 3000);
+}
+
+function setBanner(text, isError, withReload) {
+  settingsBanner.textContent = '';
+  if (!text) { settingsBanner.hidden = true; settingsBanner.classList.remove('error'); return; }
+  settingsBanner.hidden = false;
+  settingsBanner.classList.toggle('error', !!isError);
+  settingsBanner.append(document.createTextNode(text));
+  if (withReload) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = 'Reload';
+    btn.addEventListener('click', () => openSettingsDialog(settingsOpenArgs));
+    settingsBanner.append(document.createElement('br'), btn);
+  }
+}
+
+function clearFieldErrors(root) {
+  root = root || settingsPanels;
+  for (const el of root.querySelectorAll('.field-error')) el.textContent = '';
+  for (const el of root.querySelectorAll('.invalid')) el.classList.remove('invalid');
+}
+
+function setFieldError(key, message) {
+  const row = settingsPanels.querySelector(`[data-key="${CSS.escape(key)}"]`);
+  if (!row) return false;
+  const err = row.querySelector('.field-error');
+  const ctrl = row.querySelector('input:not(.include-key), select, textarea');
+  if (err) err.textContent = message;
+  if (ctrl) ctrl.classList.add('invalid');
+  return true;
+}
+
+function setErrorsSummary(errors) {
+  if (!errors.length) { settingsErrors.hidden = true; settingsErrors.textContent = ''; return; }
+  settingsErrors.hidden = false;
+  settingsErrors.innerHTML = '<ul>' + errors.map(e => `<li>${escapeHtml(e.key ? e.key + ': ' : '')}${escapeHtml(e.message)}</li>`).join('') + '</ul>';
+}
+
+function focusFirstError() {
+  const ctrl = settingsPanels.querySelector('.invalid');
+  if (!ctrl) return;
+  const row = ctrl.closest('[data-key]');
+  if (row) {
+    const panel = row.closest('.settings-panel');
+    if (panel && !panel.classList.contains('active')) activateTab(panel.id.replace(/^panel-/, ''));
+    ctrl.scrollIntoView({ block: 'center' });
+  }
+  ctrl.focus();
+}
+
+function activateTab(tabId) {
+  for (const btn of settingsTabs.querySelectorAll('.settings-tab')) {
+    const on = btn.dataset.tab === tabId;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-selected', on ? 'true' : 'false');
+  }
+  for (const panel of settingsPanels.querySelectorAll('.settings-panel')) {
+    panel.classList.toggle('active', panel.id === `panel-${tabId}`);
+  }
+  if (settingsState) settingsState.tab = tabId;
+}
+
+function renderTabs(schema) {
+  settingsTabs.textContent = '';
+  const tabs = schema.groups.map(g => g.name);
+  tabs.push('Profiles', 'Custom keys');
+  for (const name of tabs) {
+    const id = name === 'Profiles' ? 'profiles' : name === 'Custom keys' ? 'custom' : sanitizeKey(name);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'settings-tab';
+    btn.dataset.tab = id;
+    btn.setAttribute('role', 'tab');
+    btn.setAttribute('aria-selected', 'false');
+    btn.textContent = name;
+    btn.addEventListener('click', () => activateTab(id));
+    settingsTabs.append(btn);
+  }
+}
+
+function makeFieldRow(field, opts) {
+  opts = opts || {};
+  const row = document.createElement('div');
+  row.className = 'field-row';
+  row.dataset.key = field.key;
+  const id = 'f-' + sanitizeKey(field.key);
+  const label = document.createElement('label');
+  label.htmlFor = id;
+  label.innerHTML = escapeHtml(field.label) + (opts.required ? ' <span class="muted">*</span>' : '');
+  if (opts.includeKey) {
+    const toggle = document.createElement('span');
+    toggle.className = 'include-toggle';
+    const boxId = 'include-' + sanitizeKey(field.key);
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.id = boxId;
+    box.className = 'include-key';
+    box.dataset.key = field.key;
+    box.checked = hasProjectValue(field.key);
+    const caption = document.createElement('label');
+    caption.htmlFor = boxId;
+    caption.textContent = 'Save to project';
+    toggle.append(box, caption);
+    row.append(label, toggle);
+  } else {
+    row.append(label);
+  }
+  const controlWrap = document.createElement('div');
+  controlWrap.className = 'control-wrap';
+  row.append(controlWrap);
+  const hint = document.createElement('div');
+  hint.className = 'hint';
+  const err = document.createElement('div');
+  err.className = 'field-error';
+  row.append(hint, err);
+  return { row, controlWrap, hint, err, id };
+}
+
+function currentValue(key, target) { return nestedGet(target || settingsState.config, key); }
+
+function writeValue(key, value, target) {
+  const t = target || settingsState.config;
+  if (value === undefined) nestedDelete(t, key);
+  else nestedSet(t, key, value);
+}
+
+/* --- individual control builders (append into controlWrap) --- */
+
+function buildTriBool(field, wrap, target) {
+  const eff = effectiveValue(field, target);
+  let state = eff === true ? 'true' : eff === false ? 'false' : 'unset';
+  const span = document.createElement('span');
+  span.className = 'tri';
+  const input = document.createElement('input');
+  input.type = 'checkbox';
+  input.id = 'f-' + sanitizeKey(field.key);
+  const caption = document.createElement('span');
+  caption.className = 'tri-state';
+  const apply = () => {
+    input.indeterminate = state === 'unset';
+    input.checked = state === 'true';
+    caption.textContent = state;
+  };
+  input.addEventListener('click', () => {
+    state = state === 'unset' ? 'true' : state === 'true' ? 'false' : 'unset';
+    apply();
+    writeValue(field.key, state === 'unset' ? undefined : state === 'true', target);
+  });
+  apply();
+  span.append(input, caption);
+  wrap.append(span);
+  return { apply, getState: () => state, setState: (v) => { state = v; apply(); } };
+}
+
+function buildSelect(field, wrap, target) {
+  const eff = effectiveValue(field, target);
+  const select = document.createElement('select');
+  select.id = 'f-' + sanitizeKey(field.key);
+  const unset = document.createElement('option');
+  unset.value = '';
+  unset.textContent = '(unset)';
+  select.append(unset);
+  const choices = field.choices || [];
+  for (const choice of choices) {
+    const opt = document.createElement('option');
+    opt.value = choice;
+    opt.textContent = choice;
+    select.append(opt);
+  }
+  if (typeof eff === 'string' && eff !== '' && !choices.includes(eff)) {
+    const opt = document.createElement('option');
+    opt.value = eff;
+    opt.textContent = `${eff} (not a listed choice)`;
+    select.append(opt);
+  }
+  select.value = typeof eff === 'string' ? eff : '';
+  select.addEventListener('change', () => {
+    writeValue(field.key, select.value === '' ? undefined : select.value, target);
+  });
+  wrap.append(select);
+  return select;
+}
+
+function buildTextInput(field, wrap, target) {
+  const eff = effectiveValue(field, target);
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.id = 'f-' + sanitizeKey(field.key);
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  if (eff !== undefined && eff !== null) input.value = String(eff);
+  input.addEventListener('input', () => {
+    const v = input.value;
+    writeValue(field.key, v === '' ? undefined : v, target);
+  });
+  wrap.append(input);
+  return input;
+}
+
+const INT_RE = /^-?[0-9]+$/;
+const FLOAT_RE = /^-?[0-9]+(\.[0-9]+)?$/;
+
+function buildNumberInput(field, wrap, target) {
+  const eff = effectiveValue(field, target);
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.inputMode = 'decimal';
+  input.id = 'f-' + sanitizeKey(field.key);
+  input.autocomplete = 'off';
+  if (typeof eff === 'number' && Number.isFinite(eff)) input.value = String(eff);
+  input.addEventListener('input', () => {
+    const v = input.value.trim();
+    const parsed = field.widget === 'int' ? parseInt(v, 10) : parseFloat(v);
+    if (v !== '' && Number.isFinite(parsed)) writeValue(field.key, parsed, target);
+    else if (v === '') writeValue(field.key, undefined, target);
+  });
+  wrap.append(input);
+  return input;
+}
+
+function buildApiKey(field, wrap, target) {
+  const raw = currentValue(field.key, target);
+  const box = document.createElement('div');
+  box.className = 'api-key';
+  const select = document.createElement('select');
+  select.id = 'f-' + sanitizeKey(field.key);
+  for (const [value, label] of [['', '(unset)'], ['environment', 'environment'], ['keychain', 'keychain']]) {
+    const opt = document.createElement('option');
+    opt.value = value;
+    opt.textContent = label;
+    select.append(opt);
+  }
+  const envName = document.createElement('input');
+  envName.type = 'text';
+  envName.placeholder = 'VARIABLE_NAME';
+  envName.autocomplete = 'off';
+  const svc = document.createElement('input');
+  svc.type = 'text';
+  svc.placeholder = 'service';
+  svc.autocomplete = 'off';
+  const acct = document.createElement('input');
+  acct.type = 'text';
+  acct.placeholder = 'account';
+  acct.autocomplete = 'off';
+  const envRow = document.createElement('div');
+  envRow.className = 'list-row';
+  envRow.append(envName);
+  const keyRow = document.createElement('div');
+  keyRow.className = 'list-rows';
+  keyRow.append(svc, acct);
+  const sync = () => {
+    const mode = select.value;
+    envRow.hidden = mode !== 'environment';
+    keyRow.hidden = mode !== 'keychain';
+  };
+  const write = () => {
+    const mode = select.value;
+    if (mode === '') { writeValue(field.key, undefined, target); return; }
+    if (mode === 'environment') {
+      const name = envName.value.trim();
+      writeValue(field.key, name ? { source: 'environment', name } : undefined, target);
+      return;
+    }
+    const s = svc.value.trim(), a = acct.value.trim();
+    writeValue(field.key, s && a ? { source: 'keychain', service: s, account: a } : undefined, target);
+  };
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    if (raw.source === 'environment') { select.value = 'environment'; envName.value = typeof raw.name === 'string' ? raw.name : ''; }
+    else if (raw.source === 'keychain') { select.value = 'keychain'; svc.value = typeof raw.service === 'string' ? raw.service : ''; acct.value = typeof raw.account === 'string' ? raw.account : ''; }
+  }
+  select.addEventListener('change', () => { sync(); write(); });
+  for (const el of [envName, svc, acct]) el.addEventListener('input', () => { write(); });
+  sync();
+  box.append(select, envRow, keyRow);
+  wrap.append(box);
+  return { select, envName, svc, acct, write, sync };
+}
+
+function buildStringList(field, wrap, target) {
+  const raw = currentValue(field.key, target);
+  let items = Array.isArray(raw) ? raw.filter(v => typeof v === 'string') : [];
+  const list = document.createElement('div');
+  list.className = 'list-rows';
+  const render = () => {
+    list.textContent = '';
+    items.forEach((entry, index) => {
+      const rowEl = document.createElement('div');
+      rowEl.className = 'list-row';
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.value = entry;
+      input.autocomplete = 'off';
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = '×';
+      remove.className = 'danger';
+      remove.addEventListener('click', () => { items.splice(index, 1); write(); render(); });
+      input.addEventListener('input', () => { items[index] = input.value; write(); });
+      rowEl.append(input, remove);
+      list.append(rowEl);
+    });
+  };
+  const write = () => {
+    const cleaned = items.map(s => s.trim()).filter(Boolean);
+    writeValue(field.key, cleaned.length ? cleaned : undefined, target);
+  };
+  const add = document.createElement('button');
+  add.type = 'button';
+  add.textContent = 'Add directory';
+  add.addEventListener('click', () => { items.push(''); render(); write(); });
+  render();
+  wrap.append(list, add);
+  return { list, write };
+}
+
+/* --- field row dispatch --- */
+
+function renderScalarField(field, parent) {
+  const { row, controlWrap, hint, err, id } = makeFieldRow(field, { includeKey: inProjectMode() });
+  let control = null;
+  if (field.widget === 'tribool') control = buildTriBool(field, controlWrap);
+  else if (field.widget === 'select') control = buildSelect(field, controlWrap);
+  else if (field.widget === 'int' || field.widget === 'float') control = buildNumberInput(field, controlWrap);
+  else if (field.widget === 'context') { control = buildTextInput(field, controlWrap); hint.textContent = 'accepts e.g. 65536, 64k, 1m'; }
+  else if (field.widget === 'api_key') control = buildApiKey(field, controlWrap);
+  else if (field.widget === 'string_list') control = buildStringList(field, controlWrap);
+  else if (field.widget === 'text') control = buildTextInput(field, controlWrap);
+  else control = buildTextInput(field, controlWrap);
+  const clear = document.createElement('button');
+  clear.type = 'button';
+  clear.className = 'linklike clear-key';
+  clear.textContent = 'Clear';
+  clear.title = inProjectMode()
+    ? 'Remove this override; the global value or built-in default applies'
+    : 'Delete this key; the built-in default applies';
+  clear.addEventListener('click', () => {
+    if (nestedGet(settingsState.config, field.key) !== undefined) settingsState.cleared = true;
+    nestedDelete(settingsState.config, field.key);
+    const tab = settingsState.tab;
+    renderSettingsDialog();
+    if (tab) activateTab(tab);
+    else activateTab(settingsTabs.querySelector('.settings-tab')?.dataset.tab || 'Server');
+  });
+  controlWrap.append(clear);
+  if (field.widget === 'text' && field.kind === 'url') hint.textContent = 'https endpoint; credentials, query and fragment are rejected';
+  if (field.key === 'server.token') hint.textContent = 'letters, digits and . _ ~ - only; empty clears the pinned token';
+  parent.append(row);
+  return control;
+}
+
+function renderGroupPanel(group) {
+  const panel = document.createElement('div');
+  panel.className = 'settings-panel';
+  panel.id = 'panel-' + sanitizeKey(group.name);
+  panel.setAttribute('role', 'tabpanel');
+  for (const field of group.fields) renderScalarField(field, panel);
+  return panel;
+}
+
+/* --- collections --- */
+
+const INT_MEMBER_MIN = { memory_mb: 1, cpus: 1, pids: 1, timeout: 0 };
+const PROFILE_NAME_RE = /^[A-Za-z0-9_]+$/;
+const PROVIDER_ID_RE = /^[A-Za-z0-9_-]+$/;
+const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const VOLUME_RE = /^(\/|~\/).*(:ro)?$/;
+
+function makeMemberRow(member, entry, prefix) {
+  const key = `${prefix}.${member.key}`;
+  const row = document.createElement('div');
+  row.className = 'member-row';
+  row.dataset.key = key;
+  const id = 'f-' + sanitizeKey(key);
+  const label = document.createElement('label');
+  label.htmlFor = id;
+  label.innerHTML = escapeHtml(member.label) + (member.required ? ' <span class="muted">*</span>' : '');
+  const controlWrap = document.createElement('div');
+  const control = buildMemberControl(member, controlWrap, entry, prefix);
+  row.append(label, controlWrap);
+  const err = document.createElement('div');
+  err.className = 'field-error';
+  row.append(err);
+  return { row, control, err };
+}
+
+function buildMemberControl(member, wrap, entry, prefix) {
+  const key = `${prefix}.${member.key}`;
+  const raw = nestedGet(entry, member.key);
+  if (member.widget === 'tribool') return buildTriBool({ ...member, key: member.key }, wrap, entry);
+  if (member.widget === 'select') return buildSelect({ ...member, key: member.key }, wrap, entry);
+  if (member.widget === 'float' || member.widget === 'int') {
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.inputMode = 'decimal';
+    input.id = 'f-' + sanitizeKey(key);
+    input.autocomplete = 'off';
+    if (typeof raw === 'number') input.value = String(raw);
+    if (member.minimum !== null && member.minimum !== undefined) input.min = String(member.minimum);
+    input.addEventListener('input', () => {
+      const v = input.value.trim();
+      const parsed = member.widget === 'int' ? parseInt(v, 10) : parseFloat(v);
+      if (v !== '' && Number.isFinite(parsed)) writeValue(member.key, parsed, entry);
+      else if (v === '') writeValue(member.key, undefined, entry);
+    });
+    wrap.append(input);
+    return input;
+  }
+  if (member.widget === 'api_key') return buildApiKey({ ...member, key: member.key }, wrap, entry);
+  if (member.widget === 'volume_list' || member.widget === 'env_map' || member.widget === 'models_table') return null;
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.id = 'f-' + sanitizeKey(key);
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  if (typeof raw === 'string') input.value = raw;
+  else if (typeof raw === 'number' || typeof raw === 'boolean') input.value = String(raw);
+  input.addEventListener('input', () => {
+    writeValue(member.key, input.value === '' ? undefined : input.value, entry);
+  });
+  wrap.append(input);
+  return input;
+}
+
+function buildSimpleListRows(entry, memberKey, placeholder, rowValidator) {
+  const container = document.createElement('div');
+  const list = document.createElement('div');
+  list.className = 'list-rows';
+  const raw = nestedGet(entry, memberKey);
+  let items = Array.isArray(raw) ? raw.filter(v => typeof v === 'string') : [];
+  const write = () => {
+    const cleaned = items.map(s => s.trim()).filter(Boolean);
+    if (cleaned.length) nestedSet(entry, memberKey, cleaned);
+    else nestedDelete(entry, memberKey);
+  };
+  const render = () => {
+    list.textContent = '';
+    items.forEach((entryValue, index) => {
+      const rowEl = document.createElement('div');
+      rowEl.className = 'list-row';
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.value = entryValue;
+      input.placeholder = placeholder || '';
+      input.autocomplete = 'off';
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = '×';
+      remove.className = 'danger';
+      remove.addEventListener('click', () => { items.splice(index, 1); write(); render(); });
+      input.addEventListener('input', () => { items[index] = input.value; write(); });
+      rowEl.append(input, remove);
+      list.append(rowEl);
+    });
+  };
+  const add = document.createElement('button');
+  add.type = 'button';
+  add.textContent = 'Add';
+  add.addEventListener('click', () => { items.push(''); render(); write(); });
+  render();
+  container.append(list, add);
+  return container;
+}
+
+function buildEnvironmentRows(entry) {
+  const container = document.createElement('div');
+  const list = document.createElement('div');
+  list.className = 'list-rows';
+  const raw = nestedGet(entry, 'environment');
+  let rows = raw && typeof raw === 'object' && !Array.isArray(raw)
+    ? Object.entries(raw).map(([k, v]) => ({ key: k, value: String(v) }))
+    : [];
+  const write = () => {
+    const obj = {};
+    for (const row of rows) {
+      const k = row.key.trim();
+      if (k) obj[k] = row.value;
+    }
+    if (Object.keys(obj).length) nestedSet(entry, 'environment', obj);
+    else nestedDelete(entry, 'environment');
+  };
+  const render = () => {
+    list.textContent = '';
+    rows.forEach((row, index) => {
+      const rowEl = document.createElement('div');
+      rowEl.className = 'list-row';
+      const k = document.createElement('input');
+      k.type = 'text'; k.placeholder = 'KEY'; k.value = row.key; k.autocomplete = 'off';
+      const eq = document.createElement('span'); eq.textContent = '=';
+      const v = document.createElement('input');
+      v.type = 'text'; v.placeholder = 'VALUE'; v.value = row.value; v.autocomplete = 'off';
+      const remove = document.createElement('button');
+      remove.type = 'button'; remove.textContent = '×'; remove.className = 'danger';
+      remove.addEventListener('click', () => { rows.splice(index, 1); write(); render(); });
+      k.addEventListener('input', () => { rows[index].key = k.value; write(); });
+      v.addEventListener('input', () => { rows[index].value = v.value; write(); });
+      rowEl.append(k, eq, v, remove);
+      list.append(rowEl);
+    });
+  };
+  const add = document.createElement('button');
+  add.type = 'button';
+  add.textContent = 'Add variable';
+  add.addEventListener('click', () => { rows.push({ key: '', value: '' }); render(); write(); });
+  render();
+  container.append(list, add);
+  return container;
+}
+
+/* --- models table editor --- */
+
+const MODEL_PROTOCOLS = ['openai-completions', 'openai-responses', 'anthropic-messages'];
+
+function buildModelsTable(entry, prefix) {
+  const container = document.createElement('div');
+  let rows = Array.isArray(entry.models) ? entry.models.filter(m => m && typeof m === 'object').map(m => ({ ...m })) : [];
+  const table = document.createElement('table');
+  table.className = 'models-table';
+  const thead = document.createElement('thead');
+  thead.innerHTML = '<tr><th>id *</th><th>name</th><th>protocol</th><th>context_window</th><th>max_output_tokens</th><th>reasoning</th><th>supports_developer_role</th><th></th></tr>';
+  table.append(thead);
+  const tbody = document.createElement('tbody');
+  table.append(tbody);
+  const write = () => {
+    const cleaned = rows
+      .map(r => {
+        const out = { ...r };
+        for (const k of Object.keys(out)) {
+          if (out[k] === '' || out[k] === undefined) delete out[k];
+        }
+        if (typeof out.id === 'string') out.id = out.id.trim();
+        return out;
+      })
+      .filter(r => Object.keys(r).length > 0);
+    if (cleaned.length) nestedSet(entry, 'models', cleaned);
+    else nestedDelete(entry, 'models');
+  };
+  const triCell = (row, key) => {
+    const td = document.createElement('td');
+    let state = row[key] === true ? 'true' : row[key] === false ? 'false' : 'unset';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    const apply = () => { input.indeterminate = state === 'unset'; input.checked = state === 'true'; };
+    input.addEventListener('click', () => {
+      state = state === 'unset' ? 'true' : state === 'true' ? 'false' : 'unset';
+      apply();
+      if (state === 'unset') delete row[key]; else row[key] = state === 'true';
+      write();
+    });
+    apply();
+    td.append(input);
+    return td;
+  };
+  const textCell = (row, key, placeholder, width) => {
+    const td = document.createElement('td');
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.placeholder = placeholder || '';
+    input.autocomplete = 'off';
+    if (row[key] !== undefined) input.value = String(row[key]);
+    input.addEventListener('input', () => {
+      const v = input.value.trim();
+      if (v === '') delete row[key]; else row[key] = v;
+      write();
+    });
+    td.append(input);
+    return td;
+  };
+  const protocolCell = (row) => {
+    const td = document.createElement('td');
+    const select = document.createElement('select');
+    const unset = document.createElement('option');
+    unset.value = '';
+    unset.textContent = '(inherit)';
+    select.append(unset);
+    for (const p of MODEL_PROTOCOLS) {
+      const opt = document.createElement('option');
+      opt.value = p;
+      opt.textContent = p;
+      select.append(opt);
+    }
+    select.value = typeof row.protocol === 'string' ? row.protocol : '';
+    select.addEventListener('change', () => {
+      if (select.value === '') delete row.protocol; else row.protocol = select.value;
+      write();
+    });
+    td.append(select);
+    return td;
+  };
+  const render = () => {
+    tbody.textContent = '';
+    rows.forEach((row, index) => {
+      const tr = document.createElement('tr');
+      tr.dataset.modelIndex = String(index);
+      const idCell = textCell(row, 'id', 'model-id');
+      const removeCell = document.createElement('td');
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = '×';
+      remove.className = 'danger';
+      remove.addEventListener('click', () => { rows.splice(index, 1); write(); render(); });
+      removeCell.append(remove);
+      tr.append(idCell, textCell(row, 'name', 'display name'), protocolCell(row),
+        textCell(row, 'context_window', 'e.g. 64k'), textCell(row, 'max_output_tokens', 'e.g. 4k'),
+        triCell(row, 'reasoning'), triCell(row, 'supports_developer_role'), removeCell);
+      tbody.append(tr);
+    });
+  };
+  const add = document.createElement('button');
+  add.type = 'button';
+  add.textContent = 'Add model';
+  add.addEventListener('click', () => { rows.push({ id: '' }); render(); });
+  render();
+  container.append(table, add);
+  return container;
+}
+
+/* --- collections rendering --- */
+
+function collectionConfig(collection) {
+  return nestedGet(settingsState.config, collection.prefix) || {};
+}
+
+function renderCollectionSection(collection) {
+  const section = document.createElement('details');
+  section.className = 'collection';
+  section.open = collection.kind === 'inference_profiles';
+  const summary = document.createElement('summary');
+  const titleText = document.createElement('span');
+  titleText.textContent = collection.title;
+  const entries = collectionConfig(collection);
+  const count = document.createElement('span');
+  count.className = 'muted collection-count';
+  const n = Object.keys(entries).length;
+  count.textContent = ` (${n})`;
+  count.dataset.count = String(n);
+  if (inProjectMode()) {
+    const toggle = document.createElement('label');
+    toggle.className = 'include-toggle collection-include';
+    const boxId = 'include-collection-' + sanitizeKey(collection.prefix);
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.id = boxId;
+    box.className = 'include-key';
+    box.dataset.key = collection.prefix;
+    box.checked = hasProjectValue(collection.prefix);
+    const caption = document.createElement('span');
+    caption.textContent = 'Save to project';
+    toggle.append(box, caption);
+    toggle.addEventListener('click', (ev) => ev.stopPropagation());
+    summary.append(toggle);
+  }
+  summary.append(titleText, count);
+  section.append(summary);
+  const body = document.createElement('div');
+  body.className = 'collection-body';
+  section.append(body);
+
+  for (const name of Object.keys(entries)) {
+    body.append(renderCollectionEntry(collection, name, entries[name]));
+  }
+
+  const addRow = document.createElement('div');
+  addRow.className = 'entry-head';
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.placeholder = collection.kind === 'cloud_providers' ? 'provider id' : 'profile name';
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  const addBtn = document.createElement('button');
+  addBtn.type = 'button';
+  addBtn.textContent = collection.kind === 'cloud_providers' ? 'Add provider' : 'Add profile';
+  const addErr = document.createElement('div');
+  addErr.className = 'field-error';
+  addBtn.addEventListener('click', () => {
+    const name = input.value.trim();
+    const err = validateCollectionName(collection, name, Object.keys(collectionConfig(collection)));
+    addErr.textContent = err || '';
+    if (err) return;
+    nestedSet(settingsState.config, `${collection.prefix}.${name}`, {});
+    input.value = '';
+    rerenderCollections();
+  });
+  addRow.append(input, addBtn);
+  body.append(addRow, addErr);
+  return section;
+}
+
+function validateCollectionName(collection, name, existing) {
+  const re = collection.kind === 'cloud_providers' ? PROVIDER_ID_RE : PROFILE_NAME_RE;
+  if (!name) return 'name must not be empty';
+  if (!re.test(name)) return collection.kind === 'cloud_providers'
+    ? "id must contain only letters, digits, '_' or '-'"
+    : 'name must be alphanumeric/underscore and not \'default\' or \'active\'';
+  if (collection.kind !== 'cloud_providers' && (name === 'default' || name === 'active')) {
+    return "name must not be 'default' or 'active'";
+  }
+  if (existing.includes(name)) return `${name} already exists`;
+  return null;
+}
+
+function renderCollectionEntry(collection, name, entry) {
+  const wrap = document.createElement('div');
+  wrap.className = 'entry';
+  wrap.dataset.key = `${collection.prefix}.${name}`;
+  const head = document.createElement('div');
+  head.className = 'entry-head';
+  const title = document.createElement('span');
+  title.className = 'entry-title';
+  if (collection.kind === 'inference_profiles') {
+    const model = nestedGet(entry, 'model');
+    title.textContent = typeof model === 'string' && model ? model : '(unset model)';
+  } else if (collection.kind === 'sandbox_profiles') {
+    title.textContent = name;
+  } else {
+    const providerName = nestedGet(entry, 'name');
+    title.textContent = typeof providerName === 'string' && providerName ? `${name} · ${providerName}` : name;
+  }
+  const spacer = document.createElement('div');
+  spacer.className = 'spacer';
+  const removeWrap = document.createElement('span');
+  const removeBtn = document.createElement('button');
+  removeBtn.type = 'button';
+  removeBtn.className = 'danger';
+  removeBtn.textContent = 'Remove';
+  removeBtn.addEventListener('click', () => {
+    removeWrap.textContent = '';
+    const confirm = document.createElement('span');
+    confirm.className = 'confirm-remove';
+    const q = document.createElement('span');
+    q.textContent = `Remove ${name}?`;
+    const yes = document.createElement('button');
+    yes.type = 'button'; yes.className = 'danger'; yes.textContent = 'Remove';
+    const no = document.createElement('button');
+    no.type = 'button'; no.textContent = 'Keep';
+    yes.addEventListener('click', () => {
+      nestedDelete(settingsState.config, `${collection.prefix}.${name}`);
+      rerenderCollections();
+    });
+    no.addEventListener('click', () => { removeWrap.textContent = ''; removeWrap.append(removeBtn); });
+    confirm.append(q, yes, no);
+    removeWrap.append(confirm);
+  });
+  removeWrap.append(removeBtn);
+  head.append(title, spacer, removeWrap);
+  wrap.append(head);
+
+  for (const member of collection.members) {
+    if (member.widget === 'readonly') continue;
+    if (member.widget === 'volume_list') {
+      const key = `${collection.prefix}.${name}.volume`;
+      const row = document.createElement('div');
+      row.className = 'member-row';
+      row.dataset.key = key;
+      const label = document.createElement('label');
+      label.textContent = 'Volume';
+      const controlWrap = document.createElement('div');
+      controlWrap.append(buildSimpleListRows(entry, 'volume', '/path[:ro]'));
+      const err = document.createElement('div');
+      err.className = 'field-error';
+      row.append(label, controlWrap, err);
+      wrap.append(row);
+      continue;
+    }
+    if (member.widget === 'env_map') {
+      const key = `${collection.prefix}.${name}.environment`;
+      const row = document.createElement('div');
+      row.className = 'member-row';
+      row.dataset.key = key;
+      const label = document.createElement('label');
+      label.textContent = 'Environment';
+      const controlWrap = document.createElement('div');
+      controlWrap.append(buildEnvironmentRows(entry));
+      const err = document.createElement('div');
+      err.className = 'field-error';
+      row.append(label, controlWrap, err);
+      wrap.append(row);
+      continue;
+    }
+    if (member.widget === 'models_table') {
+      const key = `${collection.prefix}.${name}.models`;
+      const row = document.createElement('div');
+      row.className = 'member-row';
+      row.dataset.key = key;
+      const label = document.createElement('label');
+      label.textContent = 'Models';
+      const controlWrap = document.createElement('div');
+      controlWrap.append(buildModelsTable(entry, `${collection.prefix}.${name}.models`));
+      const err = document.createElement('div');
+      err.className = 'field-error';
+      row.append(label, controlWrap, err);
+      wrap.append(row);
+      continue;
+    }
+    const { row } = makeMemberRow(member, entry, `${collection.prefix}.${name}`);
+    wrap.append(row);
+  }
+  return wrap;
+}
+
+function rerenderCollections() {
+  const panel = settingsPanels.querySelector('#panel-profiles');
+  if (!panel) return;
+  panel.textContent = '';
+  for (const collection of settingsState.schema.collections) {
+    panel.append(renderCollectionSection(collection));
+  }
+}
+
+function renderProfilesPanel(schema) {
+  const panel = document.createElement('div');
+  panel.className = 'settings-panel';
+  panel.id = 'panel-profiles';
+  panel.setAttribute('role', 'tabpanel');
+  for (const collection of schema.collections) {
+    panel.append(renderCollectionSection(collection));
+  }
+  return panel;
+}
+
+/* --- custom keys tab --- */
+
+function managedPrefixes() {
+  return settingsState.schema.collections.map(c => c.prefix);
+}
+
+function managedKeys() {
+  const keys = new Set();
+  for (const group of settingsState.schema.groups) for (const f of group.fields) keys.add(f.key);
+  for (const prefix of managedPrefixes()) keys.add(prefix);
+  return keys;
+}
+
+function validateCustomKeyClient(key) {
+  const k = key.trim();
+  if (!k) return 'key must not be empty';
+  if (k.split('.').some(p => !p)) return 'key segments must not be empty';
+  const managed = managedKeys();
+  if (managed.has(k)) return 'key is already managed by Arkai; edit it in its group instead';
+  for (const prefix of managedPrefixes()) {
+    if (k.startsWith(prefix + '.')) return 'keys inside a profile are added from the profile editor';
+  }
+  for (const m of managed) {
+    if (m.startsWith(k + '.')) return 'key is a prefix of a managed key; edit the group instead';
+  }
+  return null;
+}
+
+function renderCustomPanel() {
+  const panel = document.createElement('div');
+  panel.className = 'settings-panel';
+  panel.id = 'panel-custom';
+  panel.setAttribute('role', 'tabpanel');
+  const intro = document.createElement('p');
+  intro.className = 'muted';
+  intro.textContent = 'Keys below are not managed by Arkai; values are YAML. Invalid YAML blocks save.';
+  panel.append(intro);
+  const listEl = document.createElement('div');
+  listEl.className = 'custom-list';
+  panel.append(listEl);
+
+  const renderRows = () => {
+    listEl.textContent = '';
+    settingsState.custom.forEach((entry, index) => {
+      const row = document.createElement('div');
+      row.className = 'custom-row';
+      row.dataset.key = entry.key;
+      if (inProjectMode()) {
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.className = 'include-key custom-include';
+        box.dataset.key = entry.key;
+        box.checked = true;
+        row.append(box);
+      }
+      const keyInput = document.createElement('input');
+      keyInput.type = 'text';
+      keyInput.value = entry.key;
+      keyInput.readOnly = true;
+      keyInput.className = 'monospace';
+      const textarea = document.createElement('textarea');
+      textarea.rows = 2;
+      textarea.value = entry.yaml;
+      textarea.spellcheck = false;
+      textarea.addEventListener('input', () => { settingsState.custom[index].yaml = textarea.value; });
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = '×';
+      remove.className = 'danger';
+      remove.addEventListener('click', () => { settingsState.custom.splice(index, 1); renderRows(); });
+      row.append(keyInput, textarea, remove);
+      listEl.append(row);
+    });
+  };
+  renderRows();
+
+  const addRow = document.createElement('div');
+  addRow.className = 'entry-head';
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.placeholder = 'dotted.key';
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  const addBtn = document.createElement('button');
+  addBtn.type = 'button';
+  addBtn.textContent = 'Add';
+  const addErr = document.createElement('div');
+  addErr.className = 'field-error';
+  addBtn.addEventListener('click', () => {
+    const key = input.value.trim();
+    const problem = validateCustomKeyClient(key);
+    addErr.textContent = problem || '';
+    if (problem) return;
+    settingsState.custom.push({ key, yaml: '' });
+    input.value = '';
+    renderRows();
+  });
+  addRow.append(input, addBtn);
+  panel.append(addRow, addErr);
+  return panel;
+}
+
+/* --- open / fetch --- */
+
+function openSettingsDialog(args) {
+  args = args || { mode: 'global' };
+  const mode = args.mode === 'project' ? 'project' : 'global';
+  const project = mode === 'project' ? args.project : null;
+  settingsOpenArgs = { mode, project };
+  const base = mode === 'project'
+    ? `/api/project-config?project=${encodeURIComponent(project)}`
+    : '/api/global-config';
+  const label = mode === 'project' ? 'project' : 'global';
+  settingsDialog.classList.toggle('project-mode', mode === 'project');
+  settingsTitle.textContent = mode === 'project' ? 'Project configuration' : 'Global configuration';
+  apiCall(base, { method: 'GET' }).then(({ res, body }) => {
+    settingsPanels.textContent = '';
+    settingsTabs.textContent = '';
+    settingsErrors.hidden = true;
+    if (res.status === 200 && body && body.schema) {
+      settingsState = {
+        mode,
+        project: body.project || null,
+        hash: body.hash,
+        config: structuredCloneSafe(body.config),
+        custom: Array.isArray(body.custom_keys) ? body.custom_keys.map(e => ({ key: e.key, yaml: e.yaml })) : [],
+        schema: body.schema,
+        path: body.path,
+        tab: null,
+        cleared: false,
+      };
+      settingsPath.textContent = body.path || '';
+      setBanner(null);
+      settingsSave.disabled = false;
+      renderSettingsDialog();
+      settingsDialog.showModal();
+      activateTab(settingsTabs.querySelector('.settings-tab')?.dataset.tab || 'Agent');
+      return;
+    }
+    if (res.status === 422 && body) {
+      settingsState = null;
+      settingsPath.textContent = (body && body.path) || '';
+      setBanner((body && body.error) || `The ${label} configuration file could not be loaded.`, true);
+      settingsSave.disabled = true;
+      settingsDialog.showModal();
+      return;
+    }
+    settingsState = null;
+    settingsPath.textContent = '';
+    setBanner((body && body.error) || `failed to load ${label} configuration (${res.status})`, true);
+    settingsSave.disabled = true;
+    settingsDialog.showModal();
+  }).catch(err => {
+    settingsState = null;
+    setBanner(`failed to load ${label} configuration: ${err}`, true);
+    settingsSave.disabled = true;
+    settingsDialog.showModal();
+  });
+}
+
+function openSettings() { openSettingsDialog({ mode: 'global' }); }
+
+function renderSettingsDialog() {
+  settingsPanels.textContent = '';
+  renderTabs(settingsState.schema);
+  for (const group of settingsState.schema.groups) {
+    settingsPanels.append(renderGroupPanel(group));
+  }
+  settingsPanels.append(renderProfilesPanel(settingsState.schema));
+  settingsPanels.append(renderCustomPanel());
+}
+
+async function apiCall(path, options) {
+  options = options || {};
+  const res = await fetch(api(path), options);
+  let body = null;
+  try { body = await res.json(); } catch (_) { /* no body */ }
+  return { res, body };
+}
+
+/* --- validation --- */
+
+const CONTEXT_RE = /^[0-9]+[km]?$/i;
+
+function fieldRowError(row, message) {
+  const err = row.querySelector('.field-error');
+  const ctrl = row.querySelector('input:not(.include-key), select, textarea');
+  if (err) err.textContent = message;
+  if (ctrl) ctrl.classList.add('invalid');
+}
+
+function owningCollection(key) {
+  if (!settingsState) return null;
+  for (const c of settingsState.schema.collections) {
+    if (key === c.prefix || key.startsWith(c.prefix + '.')) return c;
+  }
+  return null;
+}
+
+function collectionExcluded(prefix) {
+  return inProjectMode() && !includeKeyChecked(prefix);
+}
+
+function validateSettingsClient() {
+  const errors = [];
+  const projectMode = inProjectMode();
+  for (const row of settingsPanels.querySelectorAll('.field-row[data-key], .member-row[data-key]')) {
+    const key = row.dataset.key;
+    if (projectMode) {
+      if (row.classList.contains('field-row')) {
+        if (!includeKeyChecked(key)) continue;
+      } else {
+        const owner = owningCollection(key);
+        if (owner && !includeKeyChecked(owner.prefix)) continue;
+      }
+    }
+    const field = fieldForRow(key, row);
+    const ctrl = row.querySelector('input:not(.include-key), select, textarea');
+    if (!ctrl) continue;
+    const message = validateControl(field, ctrl, key, row);
+    if (message) {
+      fieldRowError(row, message);
+      errors.push({ key, message });
+    }
+  }
+  // members of collections: required model + float bounds + models table ids
+  if (!collectionExcluded('inference.profiles')) {
+    for (const [name, entry] of Object.entries(nestedGet(settingsState.config, 'inference.profiles') || {})) {
+      const model = nestedGet(entry, 'model');
+      if (typeof model !== 'string' || !model.trim()) {
+        errors.push({ key: `inference.profiles.${name}.model`, message: 'model is required' });
+        markRowInvalid(`inference.profiles.${name}.model`, 'model is required');
+      }
+      for (const setting of ['temperature', 'top_p', 'top_k', 'min_p', 'presence_penalty', 'frequency_penalty', 'repetition_penalty']) {
+        const v = nestedGet(entry, setting);
+        if (v === undefined) continue;
+        if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) {
+          errors.push({ key: `inference.profiles.${name}.${setting}`, message: 'must be a number >= 0' });
+          markRowInvalid(`inference.profiles.${name}.${setting}`, 'must be a number >= 0');
+        }
+      }
+    }
+  }
+  if (!collectionExcluded('sandbox.profiles')) {
+  for (const [name, entry] of Object.entries(nestedGet(settingsState.config, 'sandbox.profiles') || {})) {
+    for (const [member, min] of Object.entries(INT_MEMBER_MIN)) {
+      const v = nestedGet(entry, member);
+      if (v === undefined) continue;
+      if (!Number.isInteger(v) || v < min) {
+        errors.push({ key: `sandbox.profiles.${name}.${member}`, message: `must be an integer >= ${min}` });
+        markRowInvalid(`sandbox.profiles.${name}.${member}`, `must be an integer >= ${min}`);
+      }
+    }
+    const vol = nestedGet(entry, 'volume');
+    if (vol !== undefined) {
+      if (!Array.isArray(vol) || vol.some(v => typeof v !== 'string' || !VOLUME_RE.test(v))) {
+        errors.push({ key: `sandbox.profiles.${name}.volume`, message: 'entries must match /path[:ro]' });
+        markRowInvalid(`sandbox.profiles.${name}.volume`, 'entries must match /path[:ro]');
+      }
+    }
+    const env = nestedGet(entry, 'environment');
+    if (env !== undefined) {
+      if (typeof env !== 'object' || env === null || Array.isArray(env)) {
+        errors.push({ key: `sandbox.profiles.${name}.environment`, message: 'must be KEY=VALUE pairs' });
+        markRowInvalid(`sandbox.profiles.${name}.environment`, 'must be KEY=VALUE pairs');
+      } else {
+        for (const k of Object.keys(env)) {
+          if (!ENV_NAME_RE.test(k)) {
+            errors.push({ key: `sandbox.profiles.${name}.environment`, message: `invalid environment key ${k}` });
+            markRowInvalid(`sandbox.profiles.${name}.environment`, `invalid environment key ${k}`);
+            break;
+          }
+        }
+      }
+    }
+  }
+  }
+  if (!collectionExcluded('agent.cloud.custom.providers')) {
+  for (const [id, provider] of Object.entries(nestedGet(settingsState.config, 'agent.cloud.custom.providers') || {})) {
+    const baseErr = !PROVIDER_ID_RE.test(id) ? "id must contain only letters, digits, '_' or '-'" : null;
+    if (baseErr) errors.push({ key: `agent.cloud.custom.providers.${id}`, message: baseErr });
+    const protocol = nestedGet(provider, 'protocol');
+    if (protocol !== undefined && !MODEL_PROTOCOLS.includes(protocol)) {
+      errors.push({ key: `agent.cloud.custom.providers.${id}.protocol`, message: 'unsupported protocol' });
+    }
+    const discover = nestedGet(provider, 'discover_models');
+    if (discover !== undefined && typeof discover !== 'boolean') {
+      errors.push({ key: `agent.cloud.custom.providers.${id}.discover_models`, message: 'must be a boolean' });
+      markRowInvalid(`agent.cloud.custom.providers.${id}.discover_models`, 'must be a boolean');
+    }
+    const apiKey = nestedGet(provider, 'api_key');
+    const apiErr = validateApiKeyClient(apiKey);
+    if (apiErr) {
+      errors.push({ key: `agent.cloud.custom.providers.${id}.api_key`, message: apiErr });
+      markRowInvalid(`agent.cloud.custom.providers.${id}.api_key`, apiErr);
+    }
+    const models = nestedGet(provider, 'models');
+    if (models !== undefined) {
+      if (!Array.isArray(models)) {
+        errors.push({ key: `agent.cloud.custom.providers.${id}.models`, message: 'must be a list' });
+      } else {
+        const seen = new Set();
+        models.forEach((m, i) => {
+          const idm = m && typeof m.id === 'string' ? m.id.trim() : '';
+          if (!idm) errors.push({ key: `agent.cloud.custom.providers.${id}.models`, message: `models[${i}].id is required` });
+          else if (seen.has(idm)) errors.push({ key: `agent.cloud.custom.providers.${id}.models`, message: `duplicate model id ${idm}` });
+          seen.add(idm);
+          if (m && m.context_window !== undefined && !CONTEXT_RE.test(String(m.context_window)) && !Number.isInteger(m.context_window)) {
+            errors.push({ key: `agent.cloud.custom.providers.${id}.models`, message: `models[${i}].context_window must be a token size` });
+          }
+          if (m && m.max_output_tokens !== undefined && !CONTEXT_RE.test(String(m.max_output_tokens)) && !Number.isInteger(m.max_output_tokens)) {
+            errors.push({ key: `agent.cloud.custom.providers.${id}.models`, message: `models[${i}].max_output_tokens must be a token size` });
+          }
+          if (m && m.protocol !== undefined && !MODEL_PROTOCOLS.includes(m.protocol)) {
+            errors.push({ key: `agent.cloud.custom.providers.${id}.models`, message: `models[${i}].protocol must be one of the supported protocols` });
+          }
+        });
+      }
+    }
+  }
+  }
+  if (!projectMode || includeKeyChecked('agent.cloud.custom.api_key')) {
+    const rootApiKey = nestedGet(settingsState.config, 'agent.cloud.custom.api_key');
+    const rootApiErr = validateApiKeyClient(rootApiKey);
+    if (rootApiErr) {
+      errors.push({ key: 'agent.cloud.custom.api_key', message: rootApiErr });
+      markRowInvalid('agent.cloud.custom.api_key', rootApiErr);
+    }
+  }
+  // custom keys: lint only the ones being submitted
+  const customSelected = (entry) => {
+    if (!projectMode) return true;
+    const row = settingsPanels.querySelector(`.custom-row[data-key="${CSS.escape(entry.key)}"]`);
+    const box = row ? row.querySelector('.include-key.custom-include') : null;
+    return !box || box.checked;
+  };
+  for (const entry of settingsState.custom) {
+    if (!customSelected(entry)) continue;
+    if (!entry.key.trim()) errors.push({ key: 'custom_keys', message: 'custom key must not be empty' });
+  }
+  return errors;
+}
+
+function validateApiKeyClient(apiKey) {
+  if (apiKey === undefined) return null;
+  if (typeof apiKey !== 'object' || apiKey === null || Array.isArray(apiKey)) return 'api_key must be an object';
+  if (apiKey.source === 'environment') {
+    if (!ENV_NAME_RE.test(apiKey.name || '')) return 'environment name must match /^[A-Za-z_][A-Za-z0-9_]*$/';
+    return null;
+  }
+  if (apiKey.source === 'keychain') {
+    if (!(typeof apiKey.service === 'string' && apiKey.service.trim())) return 'keychain service must be non-empty';
+    if (!(typeof apiKey.account === 'string' && apiKey.account.trim())) return 'keychain account must be non-empty';
+    return null;
+  }
+  return "api_key.source must be 'environment' or 'keychain'";
+}
+
+function fieldForRow(key, row) {
+  const inMemberRow = row.classList.contains('member-row');
+  if (inMemberRow) {
+    // member rows: prefix.member -> find collection by prefix
+    for (const c of settingsState.schema.collections) {
+      if (key.startsWith(c.prefix + '.')) {
+        const memberKey = key.slice(c.prefix.length + 2).split('.').pop();
+        for (const m of c.members) if (m.key === memberKey) return m;
+      }
+    }
+    return null;
+  }
+  for (const group of settingsState.schema.groups) {
+    for (const f of group.fields) if (f.key === key) return f;
+  }
+  return null;
+}
+
+function validateControl(field, ctrl, key, row) {
+  if (!field) return null;
+  if (field.widget === 'int' || field.widget === 'float') {
+    const v = ctrl.value.trim();
+    if (v === '') return null; // unset
+    const re = field.widget === 'int' ? INT_RE : FLOAT_RE;
+    if (!re.test(v)) return field.widget === 'int' ? 'must be an integer' : 'must be a number';
+    const parsed = field.widget === 'int' ? parseInt(v, 10) : parseFloat(v);
+    if (!Number.isFinite(parsed)) return 'must be a number';
+    if (field.minimum !== null && field.minimum !== undefined && parsed < field.minimum) return `must be >= ${field.minimum}`;
+    if (field.maximum !== null && field.maximum !== undefined && parsed > field.maximum) return `must be <= ${field.maximum}`;
+    return null;
+  }
+  if (field.widget === 'context') {
+    const v = ctrl.value.trim();
+    if (v === '') return null;
+    if (!CONTEXT_RE.test(v)) return 'must be a positive integer or k/m size';
+    return null;
+  }
+  if (field.widget === 'api_key') {
+    const raw = nestedGet(settingsState.config, key);
+    return validateApiKeyClient(raw);
+  }
+  if (field.widget === 'string_list') {
+    const raw = nestedGet(settingsState.config, key);
+    if (raw === undefined) return null;
+    if (!Array.isArray(raw)) return 'must be a list of strings';
+    if (raw.some(v => typeof v !== 'string' || !v.trim())) return 'entries must be non-empty strings';
+    return null;
+  }
+  if (key === 'server.token') {
+    const v = ctrl.value.trim();
+    if (v === '') return null;
+    return /^[A-Za-z0-9._~-]+$/.test(v) ? null : 'must contain only [A-Za-z0-9._~-] characters';
+  }
+  return null;
+}
+
+function markRowInvalid(key, message) {
+  const row = settingsPanels.querySelector(`[data-key="${CSS.escape(key)}"]`);
+  if (!row) return;
+  const err = row.querySelector('.field-error');
+  const ctrl = row.querySelector('input:not(.include-key), select, textarea');
+  if (err) err.textContent = message;
+  if (ctrl) ctrl.classList.add('invalid');
+}
+
+/* --- save flow --- */
+
+settingsForm.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  if (!settingsState) return;
+  const isProject = settingsState.mode === 'project';
+  const base = isProject
+    ? `/api/project-config?project=${encodeURIComponent(settingsState.project)}`
+    : '/api/global-config';
+  clearFieldErrors();
+  const errors = validateSettingsClient();
+  setErrorsSummary(errors);
+  if (errors.length) {
+    const first = errors[0];
+    markRowInvalid(first.key, first.message);
+    focusFirstError();
+    return;
+  }
+  // drop entries with empty yaml (meaning: delete the key)
+  let customKeys = settingsState.custom
+    .map(e => ({ key: e.key.trim(), yaml: e.yaml }))
+    .filter(e => e.yaml.trim() !== '');
+  if (isProject) {
+    customKeys = customKeys.filter(e => {
+      const row = settingsPanels.querySelector(`.custom-row[data-key="${CSS.escape(e.key)}"]`);
+      const box = row ? row.querySelector('.include-key.custom-include') : null;
+      return !box || box.checked;
+    });
+  }
+  const configPayload = isProject ? selectedProjectConfig(settingsState) : settingsState.config;
+  // Clear may have removed every override; the user explicitly asked for deletion,
+  // so send an explicit delete request instead of silently leaving a stale file.
+  const wantDelete = isProject && Object.keys(configPayload).length === 0
+    && customKeys.length === 0 && settingsState.cleared;
+  if (isProject && Object.keys(configPayload).length === 0 && customKeys.length === 0 && !settingsState.cleared) {
+    // Empty selection: leave .arkai.yaml untouched, close silently.
+    settingsDialog.close();
+    settingsState = null;
+    return;
+  }
+  const payload = { hash: settingsState.hash, config: configPayload, custom_keys: customKeys, ...(wantDelete ? { delete: true } : {}) };
+  settingsSave.disabled = true;
+  try {
+    const { res, body } = await apiCall(base, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (res.status === 200) {
+      const wrote = !body || body.written !== false;
+      const label = isProject ? 'Project' : 'Global';
+      settingsDialog.close();
+      settingsState = null;
+      if (body && body.deleted) showToast('.arkai.yaml deleted');
+      else if (wrote) showToast(`${label} configuration saved`);
+      return;
+    }
+    settingsSave.disabled = false;
+    if (res.status === 409) {
+      setBanner('The file changed on disk since you opened this dialog. Save refused.', true, true);
+      return;
+    }
+    if (res.status === 422 && body) {
+      const errs = Array.isArray(body.errors) ? body.errors : [{ key: '', message: body.error || 'save refused' }];
+      setErrorsSummary(errs);
+      for (const e of errs) {
+        if (!e.key) continue;
+        if (setFieldError(e.key, e.message)) continue;
+        // indexed model keys: strip [i].member suffix to land on the models row
+        const modelsRow = e.key.replace(/\[\d+\](\.[^.]+)?$/, '');
+        setFieldError(modelsRow, e.message);
+      }
+      focusFirstError();
+      return;
+    }
+    const label = isProject ? 'project' : 'global';
+    setBanner((body && body.error) || `failed to save ${label} configuration (${res.status})`, true);
+  } catch (err) {
+    settingsSave.disabled = false;
+    const label = isProject ? 'project' : 'global';
+    setBanner(`failed to save ${label} configuration: ${err}`, true);
+  }
+});
+
+projectConfigBtn.addEventListener('click', () => {
+  openSettingsDialog({ mode: 'project', project: projectInput.value.trim() });
+});
+
+settingsCancel.addEventListener('click', () => { settingsDialog.close(); settingsState = null; });
+settingsClose.addEventListener('click', () => { settingsDialog.close(); settingsState = null; });
+settingsDialog.addEventListener('close', () => { settingsState = null; });
+settingsBtn.addEventListener('click', () => openSettings());
