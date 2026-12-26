@@ -149,12 +149,24 @@ class SessionManager:
         with self.lock:
             return self.sessions.get(session_id)
 
-    def create_session(self, project, agent, name=""):
+    def create_session(
+        self, project, agent, name="", cols: int | None = None, rows: int | None = None
+    ):
         resolved = _validate_project(project)
         if agent not in arkai_config.VALID_AGENTS:
             raise ValueError(
                 f"agent must be one of {sorted(arkai_config.VALID_AGENTS)}, got {agent!r}"
             )
+        if cols is None and rows is None:
+            winsize = (120, 30)
+        else:
+            if cols is None or rows is None:
+                raise ValueError("cols and rows must be provided together")
+            cols, rows = int(cols), int(rows)
+            if not (2 <= cols <= 500 and 2 <= rows <= 200):
+                raise ValueError("cols must be 2..500 and rows 2..200")
+            winsize = (cols, rows)
+
         arkai_bin = shutil.which("arkai")
         if arkai_bin:
             cmd = [arkai_bin, "agent", "start", "--agent", agent]
@@ -173,12 +185,16 @@ class SessionManager:
                 env.update(credential_env)
                 env["TERM"] = "xterm-256color"
                 env["ARKAI_GUI"] = "1"
+                # Set the winsize in the child before exec: the agent reads it
+                # at startup, before any parent-side resize can arrive.
+                parent_cols, parent_rows = winsize
+                set_winsize(0, parent_cols, parent_rows)
                 os.execvpe(cmd[0], cmd, env)
             except BaseException:
                 os._exit(127)
 
         session = Session(resolved, agent, name or "", pid, fd)
-        set_winsize(fd, 120, 30)
+        set_winsize(fd, winsize[0], winsize[1])
         with self.lock:
             self.sessions[session.id] = session
         threading.Thread(
@@ -626,8 +642,16 @@ class Handler(BaseHTTPRequestHandler):
         project = payload.get("project", "")
         agent = payload.get("agent", "")
         name = payload.get("name", "") or ""
+        cols, rows = payload.get("cols"), payload.get("rows")
         try:
-            session = MANAGER.create_session(project, agent, name)
+            if cols is not None:
+                cols = int(cols)
+            if rows is not None:
+                rows = int(rows)
+        except (TypeError, ValueError):
+            return self._json(400, {"error": "cols and rows must be integers"})
+        try:
+            session = MANAGER.create_session(project, agent, name, cols=cols, rows=rows)
         except (RuntimeError, ValueError) as exc:
             return self._json(400, {"error": str(exc)})
         except Exception as exc:
