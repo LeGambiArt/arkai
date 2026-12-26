@@ -75,6 +75,7 @@ formats are not interchangeable.
 
 - Metadata, lookup, and permissions: `arkai/agent_session.py`
 - Session launch/resume integration: `arkai/agent.py` and agent adapters
-- User behavior: `features/agent.feature`
-- Unit coverage: `tests/unit/test_agent_session.py`
+- GUI integration: the new-session dialog checkbox in `arkai/static/index.html`/`app.js` posts `reset_session: true` to `/api/sessions`; `arkai/server.py` then launches `arkai agent start -S`
+- User behavior: `features/agent.feature` (CLI `-S`), `features/server.feature` (GUI checkbox)
+- Unit coverage: `tests/unit/test_agent_session.py`, `tests/unit/test_server.py`
 - User instructions: [Running agents and sessions](../guides/agents.md)

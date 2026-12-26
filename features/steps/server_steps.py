@@ -280,3 +280,97 @@ def step_attempt_start_session(context):
 @then("forkpty is not called")  # ty: ignore[call-non-callable]
 def step_forkpty_not_called(context):
     assert context.fork_called is False
+
+
+@given("a session start capturing the launched agent command")  # ty: ignore[call-non-callable]
+def step_capture_session_command(context):
+    """Capture the argv the GUI server would exec for a new agent session."""
+    context.launched_command = None
+    context.create_error = None
+
+    def fake_exec(argv0, cmd, env):
+        # Child branch of forkpty: record argv and prevent the real exec.
+        context.launched_command = list(cmd)
+
+    def fake_forkpty():
+        # pid 0 => the child branch runs inline; execvpe is faked so nothing is exec'd.
+        return (0, 99)
+
+    context.validate_patch = patch.object(
+        server_module, "_validate_project", return_value="/Home/User/project"
+    )
+    context.validate_patch.start()
+    context.bindings_patch = patch.object(
+        server_module, "_session_credential_bindings", return_value={}
+    )
+    context.bindings_patch.start()
+    context.fork_patch = patch("os.forkpty", side_effect=fake_forkpty)
+    context.fork_patch.start()
+    context.winsize_patch = patch.object(server_module, "set_winsize", lambda fd, cols, rows: None)
+    context.winsize_patch.start()
+    context.which_patch = patch.object(server_module.shutil, "which", lambda name: None)
+    context.which_patch.start()
+    context.thread_patch = patch.object(
+        server_module.threading,
+        "Thread",
+        lambda *a, **k: type("T", (), {"start": lambda self: None})(),
+    )
+    context.thread_patch.start()
+    context.chdir_patch = patch("os.chdir", lambda path: None)
+    context.chdir_patch.start()
+    context.exec_patch = patch("os.execvpe", side_effect=fake_exec)
+    context.exec_patch.start()
+
+
+@when("I attempt to start a session with reset_session")  # ty: ignore[call-non-callable]
+def step_attempt_start_session_reset(context):
+    _attempt_start(context, name="", reset_session=True)
+
+
+@when('I attempt to start a session with reset_session and name "{name}"')  # ty: ignore[call-non-callable]
+def step_attempt_start_session_reset_name(context, name):
+    _attempt_start(context, name=name, reset_session=True)
+
+
+def _attempt_start(context, name, reset_session):
+    created = None
+    try:
+        created = server_module.MANAGER.create_session(
+            project="/Home/User/project",
+            agent="opencode",
+            name=name,
+            reset_session=reset_session,
+        )
+        context.create_error = None
+    except Exception as exc:
+        context.create_error = str(exc)
+    finally:
+        if created is not None:
+            server_module.MANAGER.sessions.pop(created.id, None)
+        context.exec_patch.stop()
+        context.chdir_patch.stop()
+        context.thread_patch.stop()
+        context.which_patch.stop()
+        context.winsize_patch.stop()
+        context.fork_patch.stop()
+        context.bindings_patch.stop()
+        context.validate_patch.stop()
+    context.stderr = context.create_error or ""
+    context.stdout = ""
+
+
+@then('the launched agent command contains "{flag}"')  # ty: ignore[call-non-callable]
+def step_launched_command_contains(context, flag):
+    assert context.create_error is None, context.create_error
+    assert context.launched_command is not None, "the agent was not launched"
+    assert flag in context.launched_command
+
+
+@then('the session start is rejected with "{message}"')  # ty: ignore[call-non-callable]
+def step_session_start_rejected(context, message):
+    assert context.create_error == message
+
+
+@then("the launched agent command is not set")  # ty: ignore[call-non-callable]
+def step_launched_command_not_set(context):
+    assert context.launched_command is None

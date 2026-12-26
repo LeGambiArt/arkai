@@ -114,6 +114,8 @@ dialog input, dialog select {
 .project-field input { flex: 1; min-width: 0; }
 .project-field button { white-space: nowrap; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.checkbox-row { display: flex; gap: 8px; align-items: flex-start; margin: 12px 0 4px; font-size: 13px; cursor: pointer; }
+.checkbox-row input[type="checkbox"] { width: auto; margin: 2px 0 0; accent-color: var(--accent); }
 
 /* Settings (global configuration) dialog */
 .settings-modal { width: min(920px, 96vw); max-height: 86vh; padding: 0; overflow: hidden; }
