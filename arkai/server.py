@@ -1364,7 +1364,11 @@ def warp_mouse_pointer(dx: object, dy: object, scale: object = 1.0) -> None:
 
 
 def format_running(port: int) -> str:
-    """Format the one-line status for a running server on `port`."""
+    """Format a one-line status for a running server on `port`.
+
+    The URL terminates the line so terminal linkifiers do not swallow
+    trailing punctuation into the access token.
+    """
     pid = utils.read_pid(server_pid_path(port))
     url = None
     try:
@@ -1374,7 +1378,7 @@ def format_running(port: int) -> str:
         url = None
     if not url:
         url = f"http://127.0.0.1:{port}/"
-    return f"✓ Server: running (port {port}, PID {pid}, URL {url})"
+    return f"✓ Server: running (port {port}, PID {pid}), URL {url}"
 
 
 def cmd_server_status(port: int | None = None) -> None:

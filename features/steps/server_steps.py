@@ -63,6 +63,15 @@ def step_config_server_token_int(context, token):
     }
 
 
+@then('the output URL line ends with "{url}"')  # ty: ignore[call-non-callable]
+def step_output_url_line_ends_with(context, url):
+    """Assert the status line prints the URL last, with nothing after it."""
+    lines = [line for line in context.stdout.splitlines() if "URL " in line]
+    assert lines, f"no line with a URL in stdout:\n{context.stdout}"
+    for line in lines:
+        assert line.rstrip().endswith(url), f"URL not at end of line: {line!r}"
+
+
 @given("the server is running")  # ty: ignore[call-non-callable]
 def step_server_running(context):
     """Mock the GUI server as running, with a state file."""

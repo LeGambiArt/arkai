@@ -69,6 +69,7 @@ Feature: Arkai GUI Server Lifecycle
     Then the exit code is 0
     And the output contains "Server: running"
     And the output contains "test-token-abc123"
+    And the output URL line ends with "http://127.0.0.1:9995/?token=test-token-abc123"
 
   Scenario: Status of stopped server
     Given a valid .arkai.yaml file
