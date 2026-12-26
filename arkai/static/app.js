@@ -11,6 +11,7 @@ const form = document.getElementById('new-session-form');
 const projectInput = document.getElementById('ns-project');
 const agentSelect = document.getElementById('ns-agent');
 const nameInput = document.getElementById('ns-name');
+const resetInput = document.getElementById('ns-reset');
 const configBox = document.getElementById('ns-config');
 const startBtn = document.getElementById('ns-start');
 const cancelBtn = document.getElementById('ns-cancel');
@@ -411,6 +412,8 @@ let configSeq = 0;
 function resetDialog() {
   projectInput.value = '';
   nameInput.value = '';
+  resetInput.checked = false;
+  resetInput.disabled = false;
   agentSelect.innerHTML = '';
   agentSelect.disabled = true;
   configBox.textContent = 'Enter a project path to detect configuration.';
@@ -571,6 +574,11 @@ newBtn.addEventListener('click', () => {
   projectInput.focus();
 });
 cancelBtn.addEventListener('click', () => dialog.close());
+nameInput.addEventListener('input', () => {
+  const hasName = !!nameInput.value.trim();
+  resetInput.disabled = hasName;
+  if (hasName) resetInput.checked = false;
+});
 
 form.addEventListener('submit', async (ev) => {
   ev.preventDefault();
@@ -584,6 +592,7 @@ form.addEventListener('submit', async (ev) => {
   const prepared = prepareTile(project, agent, name);
   try {
     const payload = { project, agent, name };
+    if (resetInput.checked && !name) payload.reset_session = true;
     if (prepared.cols !== null && prepared.rows !== null) {
       payload.cols = prepared.cols;
       payload.rows = prepared.rows;

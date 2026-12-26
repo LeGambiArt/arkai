@@ -82,6 +82,19 @@ Feature: Arkai GUI Server Lifecycle
     When I POST /api/credentials/forget
     Then the cache is cleared
 
+  Scenario: Start session with reset_session passes -S to the agent command
+    Given a valid .arkai.yaml file
+    And a session start capturing the launched agent command
+    When I attempt to start a session with reset_session
+    Then the launched agent command contains "-S"
+
+  Scenario: Start session with reset_session and a name is rejected
+    Given a valid .arkai.yaml file
+    And a session start capturing the launched agent command
+    When I attempt to start a session with reset_session and name "refactor"
+    Then the session start is rejected with "reset_session cannot be combined with a session name"
+    And the launched agent command is not set
+
   Scenario: Start session answers 400 when a keychain credential cannot be read
     Given starting a session with an unreadable keychain credential
     When I attempt to start a session
