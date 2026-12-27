@@ -1259,7 +1259,6 @@ function createTile(session) {
   requestAnimationFrame(sendResize);
 
   tile.querySelector('.tile-close').addEventListener('click', async () => {
-    if (!confirm(`Close session for ${basename(session.project)}? The agent process will be terminated.`)) return;
     let closed = false;
     try {
       const res = await fetch(api(`/api/sessions/${session.id}/close`), { method: 'POST' });
