@@ -11,12 +11,13 @@
 <body>
 <header id="topbar">
   <h1>Arkai GUI</h1>
-  <div class="spacer"></div>
   <span id="conn" class="conn conn-ok">connected</span>
+  <div class="spacer"></div>
   <div id="prompt-runs" class="prompt-runs" aria-live="polite"></div>
   <button id="settings-btn">Settings</button>
   <button id="new-prompt-btn">New prompt</button>
   <button id="new-session-btn" class="primary">New session</button>
+  <div id="toast" class="toast" hidden></div>
 </header>
 <main id="tiles"></main>
 
@@ -147,7 +148,6 @@
   </section>
 </template>
 
-<div id="toast" class="toast" hidden></div>
 <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js"></script>
 <script src="/static/vendor/markdown-it.min.js"></script>
