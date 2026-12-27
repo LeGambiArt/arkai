@@ -474,73 +474,96 @@ async function loadConfig() {
   }
 }
 
-function renderCredentials(cred) {
-  if (!cred) { credBox.hidden = true; return; }
-  const providers = Array.isArray(cred.providers) ? cred.providers : [];
-  if (providers.length === 0 && !cred.error) { credBox.hidden = true; return; }
-  credBox.hidden = false;
-  const keychainProviders = providers.filter((p) => p.source === 'keychain');
-  const cachedKeychain = keychainProviders.filter((p) => p.cached).length;
-  const uncachedKeychain = keychainProviders.length - cachedKeychain;
-  if (cred.cache_enabled === false) {
-    credText.textContent = 'Credential caching disabled (server.cache_credentials: false)';
-    unlockBtn.disabled = true;
-    forgetBtn.disabled = true;
-    return;
-  }
-  if (cred.error) {
-    credText.textContent = `Cloud config error: ${cred.error}`;
-    unlockBtn.disabled = true;
+// Shared credential-box behavior for the new-session and new-prompt dialogs:
+// renders the status line from the config summary and wires the
+// unlock/forget buttons. getProject() supplies the project path for unlock
+// (empty string = default working directory); refresh() reloads the dialog's
+// config after a cache change.
+function createCredentialUI({ box, text, unlockBtn, forgetBtn, getProject, refresh }) {
+  function render(cred) {
+    if (!cred) { box.hidden = true; return; }
+    const providers = Array.isArray(cred.providers) ? cred.providers : [];
+    if (providers.length === 0 && !cred.error) { box.hidden = true; return; }
+    box.hidden = false;
+    const keychainProviders = providers.filter((p) => p.source === 'keychain');
+    const cachedKeychain = keychainProviders.filter((p) => p.cached).length;
+    const uncachedKeychain = keychainProviders.length - cachedKeychain;
+    if (cred.cache_enabled === false) {
+      text.textContent = 'Credential caching disabled (server.cache_credentials: false)';
+      unlockBtn.disabled = true;
+      forgetBtn.disabled = true;
+      return;
+    }
+    if (cred.error) {
+      text.textContent = `Cloud config error: ${cred.error}`;
+      unlockBtn.disabled = true;
+      forgetBtn.disabled = (cred.cached_count || 0) === 0;
+      return;
+    }
+    text.textContent = `Cloud credentials: ${cachedKeychain} of ${keychainProviders.length} providers cached`;
+    unlockBtn.disabled = uncachedKeychain === 0;
     forgetBtn.disabled = (cred.cached_count || 0) === 0;
-    return;
   }
-  credText.textContent = `Cloud credentials: ${cachedKeychain} of ${keychainProviders.length} providers cached`;
-  unlockBtn.disabled = uncachedKeychain === 0;
-  forgetBtn.disabled = (cred.cached_count || 0) === 0;
+
+  unlockBtn.addEventListener('click', async () => {
+    unlockBtn.disabled = true;
+    const project = getProject();
+    try {
+      const { res, body } = await fetchJSON('/api/credentials/unlock', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(project ? { project } : {}),
+      });
+      if (!res.ok) {
+        showToast((body && body.error) || `unlock failed (${res.status})`);
+        return;
+      }
+      if (body && Array.isArray(body.failed) && body.failed.length > 0) {
+        const first = body.failed[0];
+        showToast(`Unlock failed for ${first.provider_id}: ${first.message}`);
+        return;
+      }
+      const unlocked = (body && body.unlocked) || [];
+      const already = (body && body.already_cached) || [];
+      showToast(`Unlocked: ${unlocked.length ? unlocked.join(', ') : 'none missing'}; already cached: ${already.length ? already.join(', ') : 'none'}`);
+    } catch (err) {
+      showToast(`unlock failed: ${err}`);
+    } finally {
+      refresh();
+    }
+  });
+
+  forgetBtn.addEventListener('click', async () => {
+    forgetBtn.disabled = true;
+    try {
+      const { res, body } = await fetchJSON('/api/credentials/forget', { method: 'POST' });
+      if (!res.ok) {
+        showToast((body && body.error) || `forget failed (${res.status})`);
+        return;
+      }
+      showToast(`Forgot ${(body && body.cleared) || 0} cached credential(s)`);
+    } catch (err) {
+      showToast(`forget failed: ${err}`);
+    } finally {
+      refresh();
+    }
+  });
+
+  return { render };
 }
 
-unlockBtn.addEventListener('click', async () => {
-  unlockBtn.disabled = true;
-  try {
-    const { res, body } = await fetchJSON('/api/credentials/unlock', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ project: projectInput.value.trim() }),
-    });
-    if (!res.ok) {
-      showToast((body && body.error) || `unlock failed (${res.status})`);
-      return;
-    }
-    if (body && Array.isArray(body.failed) && body.failed.length > 0) {
-      const first = body.failed[0];
-      showToast(`Unlock failed for ${first.provider_id}: ${first.message}`);
-      return;
-    }
-    const unlocked = (body && body.unlocked) || [];
-    const already = (body && body.already_cached) || [];
-    showToast(`Unlocked: ${unlocked.length ? unlocked.join(', ') : 'none missing'}; already cached: ${already.length ? already.join(', ') : 'none'}`);
-  } catch (err) {
-    showToast(`unlock failed: ${err}`);
-  } finally {
-    loadConfig();
-  }
+const sessionCredentials = createCredentialUI({
+  box: credBox,
+  text: credText,
+  unlockBtn,
+  forgetBtn,
+  getProject: () => projectInput.value.trim(),
+  refresh: () => loadConfig(),
 });
 
-forgetBtn.addEventListener('click', async () => {
-  forgetBtn.disabled = true;
-  try {
-    const { res, body } = await fetchJSON('/api/credentials/forget', { method: 'POST' });
-    if (!res.ok) {
-      showToast((body && body.error) || `forget failed (${res.status})`);
-      return;
-    }
-    showToast(`Forgot ${(body && body.cleared) || 0} cached credential(s)`);
-  } catch (err) {
-    showToast(`forget failed: ${err}`);
-  } finally {
-    loadConfig();
-  }
-});
+function renderCredentials(cred) {
+  sessionCredentials.render(cred);
+}
 
 browseBtn.addEventListener('click', async () => {
   browseBtn.disabled = true;
@@ -616,6 +639,507 @@ form.addEventListener('submit', async (ev) => {
     startBtn.disabled = false;
   }
 });
+
+/* ---------- prompt runs ---------- */
+
+const newPromptBtn = document.getElementById('new-prompt-btn');
+const promptRunsEl = document.getElementById('prompt-runs');
+const promptDialog = document.getElementById('prompt-dialog');
+const promptForm = document.getElementById('prompt-form');
+const pdName = document.getElementById('pd-name');
+const pdAgent = document.getElementById('pd-agent');
+const pdModel = document.getElementById('pd-model');
+const pdPrompt = document.getElementById('pd-prompt');
+const pdCwd = document.getElementById('pd-cwd');
+const pdBrowse = document.getElementById('pd-browse');
+const pdConfigBox = document.getElementById('pd-config');
+const pdCredBox = document.getElementById('pd-credentials');
+const pdCredText = document.getElementById('pd-credentials-text');
+const pdUnlockBtn = document.getElementById('pd-unlock');
+const pdForgetBtn = document.getElementById('pd-forget');
+const pdDefaultHint = document.getElementById('pd-default-hint');
+const pdFormError = document.getElementById('prompt-form-error');
+const pdCancel = document.getElementById('pd-cancel');
+const pdRunBtn = document.getElementById('pd-run');
+const promptCreateView = document.getElementById('prompt-create-view');
+const promptOutputView = document.getElementById('prompt-output-view');
+const pdRunTitle = document.getElementById('pd-run-title');
+const pdRunPill = document.getElementById('pd-run-pill');
+const pdTerm = document.getElementById('pd-term');
+const pdResult = document.getElementById('pd-result');
+const pdCopy = document.getElementById('pd-copy');
+const pdDismiss = document.getElementById('pd-dismiss');
+const pdClose = document.getElementById('pd-close');
+const pdOutputTabs = document.getElementById('pd-output-tabs');
+const pdTabAnswer = document.getElementById('pd-tab-answer');
+const pdTabPrompt = document.getElementById('pd-tab-prompt');
+const pdAnswerPanel = document.getElementById('pd-answer-panel');
+const pdPromptPanel = document.getElementById('pd-prompt-panel');
+const pdPromptText = document.getElementById('pd-prompt-text');
+
+// Switch between the Answer (result/terminal) and Prompt (request) tabs.
+function setPromptOutputTab(tab) {
+  const answer = tab === 'answer';
+  pdTabAnswer.classList.toggle('active', answer);
+  pdTabPrompt.classList.toggle('active', !answer);
+  pdTabAnswer.setAttribute('aria-selected', String(answer));
+  pdTabPrompt.setAttribute('aria-selected', String(!answer));
+  pdAnswerPanel.hidden = !answer;
+  pdPromptPanel.hidden = answer;
+}
+
+const promptRuns = new Map();   // id -> { id, name, status, button, label }
+const promptTexts = new Map();  // id -> requested prompt (this page session only; server omits it)
+const promptWatchers = new Map(); // id -> EventSource watching for exit (toast feedback)
+let promptRunSeq = 0;
+let promptDialogRunId = null;   // id of the run shown in the output view, if any
+let promptTerm = null;          // xterm shown while a run is in flight
+let promptFitAddon = null;
+let promptEventSource = null;   // SSE attached to the open output dialog
+let currentResultText = '';
+
+function promptRunLabel(run) {
+  if (run.name) return run.name;
+  const seq = ++promptRunSeq;
+  return `Prompt ${seq}`;
+}
+
+function makePromptRunButton(run, label) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = `prompt-run-btn prompt-run-${run.status}`;
+  btn.innerHTML = '<span class="prompt-run-dot"></span><span class="prompt-run-label"></span>';
+  btn.querySelector('.prompt-run-label').textContent = label;
+  btn.title = `${label} — ${run.status}`;
+  btn.addEventListener('click', () => openPromptOutput(run.id));
+  return btn;
+}
+
+function renderPromptRunButton(run) {
+  if (promptRuns.has(run.id)) return promptRuns.get(run.id);
+  const label = promptRunLabel(run);
+  const button = makePromptRunButton(run, label);
+  const entry = { id: run.id, name: run.name, status: run.status, button, label };
+  promptRuns.set(run.id, entry);
+  promptRunsEl.appendChild(button);
+  if (run.status === 'running') watchPromptRun(entry);
+  return entry;
+}
+
+function setPromptRunStatus(id, status) {
+  const entry = promptRuns.get(id);
+  if (!entry) return;
+  entry.status = status;
+  entry.button.className = `prompt-run-btn prompt-run-${status}`;
+  entry.button.title = `${entry.label} — ${status}`;
+  if (promptDialogRunId === id) {
+    pdRunPill.textContent = status;
+    pdRunPill.className = `pill pill-${status}`;
+  }
+}
+
+function removePromptRunButton(id) {
+  const entry = promptRuns.get(id);
+  if (entry) entry.button.remove();
+  promptRuns.delete(id);
+  promptTexts.delete(id);
+  const watcher = promptWatchers.get(id);
+  if (watcher) { watcher.close(); promptWatchers.delete(id); }
+}
+
+function watchPromptRun(entry) {
+  if (promptWatchers.has(entry.id)) return;
+  const es = new EventSource(api(`/api/prompts/${entry.id}/events`));
+  promptWatchers.set(entry.id, es);
+  es.addEventListener('exit', (e) => {
+    let code = null;
+    try { code = JSON.parse(e.data).code; } catch (_) { /* ignore */ }
+    es.close();
+    promptWatchers.delete(entry.id);
+    const status = code === 0 ? 'done' : 'error';
+    setPromptRunStatus(entry.id, status);
+    // Dismiss already removed the button and toasted; don't double-report.
+    if (!promptRuns.has(entry.id)) return;
+    showToast(status === 'done' ? `Prompt '${entry.label}' finished` : `Prompt '${entry.label}' failed`);
+  });
+  es.onerror = () => { /* keepalive lapses are non-fatal; exit event drives state */ };
+}
+
+function resetPromptForm() {
+  pdName.value = '';
+  pdModel.value = '';
+  pdPrompt.value = '';
+  pdCwd.value = '';
+  pdFormError.hidden = true;
+  pdFormError.textContent = '';
+  pdRunBtn.disabled = false;
+  const def = promptForm.querySelector('input[name="pd-target"][value="default"]');
+  if (def) def.checked = true;
+}
+
+function showPromptCreateView() {
+  promptCreateView.hidden = false;
+  promptOutputView.hidden = true;
+  promptDialogRunId = null;
+}
+
+function showPromptOutputView() {
+  promptCreateView.hidden = true;
+  promptOutputView.hidden = false;
+}
+
+function showPromptFormError(msg) {
+  pdFormError.textContent = msg;
+  pdFormError.hidden = false;
+}
+
+let promptConfigTimer = null;
+let promptConfigSeq = 0;
+let promptConfigOk = true; // no CWD: server config is always usable
+
+function promptConfigError(msg) {
+  pdConfigBox.classList.add('error');
+  pdConfigBox.textContent = msg;
+  pdCredBox.hidden = true;
+  pdAgent.innerHTML = '';
+  promptConfigOk = false;
+  pdRunBtn.disabled = true;
+}
+
+async function fetchPromptConfig() {
+  const cwd = pdCwd.value.trim();
+  if (!cwd) { await fetchPromptConfigDefault(); return; }
+  const seq = ++promptConfigSeq;
+  promptConfigOk = false;
+  pdRunBtn.disabled = true;
+  try {
+    const { res, body } = await fetchJSON(`/api/prompt-config?project=${encodeURIComponent(cwd)}`);
+    if (seq !== promptConfigSeq) return; // stale response; a newer lookup is in flight
+    if (!res.ok) {
+      promptConfigError((body && body.error) || `config lookup failed (${res.status})`);
+      pdDefaultHint.textContent = 'unavailable';
+      return;
+    }
+    applyPromptConfig(body, true);
+  } catch (err) {
+    if (seq !== promptConfigSeq) return;
+    promptConfigError(`config lookup failed: ${err}`);
+    pdDefaultHint.textContent = 'unavailable';
+  }
+}
+
+// No CWD: load the server's config without a project path (server cwd).
+async function fetchPromptConfigDefault() {
+  const seq = ++promptConfigSeq;
+  try {
+    const { res, body } = await fetchJSON('/api/prompt-config');
+    if (seq !== promptConfigSeq) return;
+    if (!res.ok) throw new Error((body && body.error) || `status ${res.status}`);
+    applyPromptConfig(body, false);
+  } catch (_) {
+    if (seq !== promptConfigSeq) return;
+    pdAgent.innerHTML = '';
+    const opt = document.createElement('option');
+    opt.value = 'opencode';
+    opt.textContent = 'opencode';
+    pdAgent.appendChild(opt);
+    pdConfigBox.classList.remove('error');
+    pdConfigBox.textContent = 'Could not load agents — check connection.';
+    pdCredBox.hidden = true;
+    pdDefaultHint.textContent = 'unavailable';
+    // Fallback agent is still usable: the server validates agent on submit.
+    promptConfigOk = true;
+    pdRunBtn.disabled = false;
+  }
+}
+
+function applyPromptConfig(body, projectScoped) {
+  pdConfigBox.classList.remove('error');
+  pdAgent.innerHTML = '';
+  for (const agent of body.valid_agents || []) {
+    const opt = document.createElement('option');
+    opt.value = agent;
+    opt.textContent = agent;
+    if (agent === body.default_agent) opt.selected = true;
+    pdAgent.appendChild(opt);
+  }
+  const mode = body.agent_mode || 'local';
+  let hint = `agent.mode: ${mode}`;
+  if (mode === 'cloud') hint += `, cloud default: ${body.cloud_default || 'none'}`;
+  pdDefaultHint.textContent = hint;
+  if (projectScoped) {
+    let text = `Default agent: ${body.default_agent}\n` +
+      `agent.mode: ${body.agent_mode}\n` +
+      (body.has_project_config ? 'Loaded .arkai.yaml from this directory' : 'No .arkai.yaml in this directory — using defaults');
+    pdConfigBox.textContent = text;
+  } else {
+    pdConfigBox.textContent = 'No CWD — using the default configuration.';
+  }
+  promptCredentials.render(body.cloud_credentials);
+  promptConfigOk = true;
+  pdRunBtn.disabled = false;
+}
+
+function resetPromptDefaults() {
+  pdConfigBox.classList.remove('error');
+  return fetchPromptConfigDefault();
+}
+
+const promptCredentials = createCredentialUI({
+  box: pdCredBox,
+  text: pdCredText,
+  unlockBtn: pdUnlockBtn,
+  forgetBtn: pdForgetBtn,
+  getProject: () => pdCwd.value.trim(),
+  refresh: () => (pdCwd.value.trim() ? fetchPromptConfig() : fetchPromptConfigDefault()),
+});
+
+newPromptBtn.addEventListener('click', () => {
+  resetPromptForm();
+  showPromptCreateView();
+  promptDialog.showModal();
+  pdPrompt.focus();
+  fetchPromptConfigDefault();
+});
+
+pdBrowse.addEventListener('click', async () => {
+  pdBrowse.disabled = true;
+  try {
+    const { res, body } = await fetchJSON('/api/pick-directory', { method: 'POST' });
+    if (!res.ok) {
+      showPromptFormError((body && body.error) || `folder picker unavailable (${res.status})`);
+      return;
+    }
+    if (body && body.cancelled) return;
+    if (body && body.path) {
+      pdCwd.value = body.path;
+      clearTimeout(promptConfigTimer);
+      fetchPromptConfig();
+    }
+  } catch (err) {
+    showPromptFormError(`folder picker failed: ${err}`);
+  } finally {
+    pdBrowse.disabled = false;
+  }
+});
+
+pdCwd.addEventListener('input', () => {
+  clearTimeout(promptConfigTimer);
+  promptConfigTimer = setTimeout(fetchPromptConfig, 250);
+});
+
+pdCancel.addEventListener('click', () => promptDialog.close());
+
+promptForm.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const prompt = pdPrompt.value.trim();
+  if (!prompt) { showPromptFormError('Enter a prompt'); return; }
+  if (!promptConfigOk) return;
+  pdRunBtn.disabled = true;
+  pdFormError.hidden = true;
+  const checked = promptForm.querySelector('input[name="pd-target"]:checked');
+  const rawTarget = checked ? checked.value : 'default';
+  const cwd = pdCwd.value.trim();
+  const payload = {
+    name: pdName.value.trim(),
+    agent: pdAgent.value,
+    model: pdModel.value.trim() || null,
+    prompt,
+  };
+  if (cwd) payload.cwd = cwd;
+  if (rawTarget === 'default' || rawTarget === 'local') {
+    payload.target = rawTarget;
+  } else if (rawTarget.startsWith('cloud:')) {
+    payload.target = 'cloud';
+    payload.cloud_service = rawTarget.slice('cloud:'.length);
+  } else {
+    payload.target = 'default';
+  }
+  try {
+    const { res, body } = await fetchJSON('/api/prompts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      showPromptFormError((body && body.error) || `failed to start prompt (${res.status})`);
+      pdRunBtn.disabled = false;
+      return;
+    }
+    if (body && body.id) promptTexts.set(body.id, prompt);
+    promptDialog.close();
+    renderPromptRunButton(body);
+  } catch (err) {
+    showPromptFormError(`failed to start prompt: ${err}`);
+    pdRunBtn.disabled = false;
+  }
+});
+
+function disposePromptTerm() {
+  if (promptEventSource) { promptEventSource.close(); promptEventSource = null; }
+  if (promptTerm) { try { promptTerm.dispose(); } catch (_) { /* already gone */ } promptTerm = null; }
+  promptFitAddon = null;
+  pdTerm.innerHTML = '';
+}
+
+function renderPromptResult(detail) {
+  disposePromptTerm();
+  pdTerm.hidden = true;
+  pdResult.hidden = false;
+  let text;
+  if (detail.status === 'done') text = detail.answer || '(empty answer)';
+  else if (detail.status === 'error') text = detail.error || 'Prompt failed.';
+  else if (detail.status === 'closed') {
+    text = (detail.output && `Stopped before finishing. Output so far:\n\n${detail.output}`) || 'Stopped before finishing.';
+  } else text = '';
+  setMarkdown(pdResult, text);
+  pdResult.classList.toggle('plain-text', !md);
+  currentResultText = text;
+  pdCopy.disabled = false;
+  pdCopy.textContent = 'Copy to clipboard';
+  pdRunPill.textContent = detail.status;
+  pdRunPill.className = `pill pill-${detail.status}`;
+}
+
+async function loadPromptResult(id) {
+  const { res, body } = await fetchJSON(`/api/prompts/${id}`);
+  if (!res.ok) { showToast((body && body.error) || `run not available (${res.status})`); return; }
+  renderPromptResult(body);
+}
+
+async function openPromptOutput(id) {
+  disposePromptTerm();
+  showPromptOutputView();
+  promptDialogRunId = id;
+  const storedPrompt = promptTexts.get(id);
+  const promptAvailable = promptTexts.has(id);
+  setMarkdown(pdPromptText, promptAvailable ? storedPrompt : '*Prompt text is not available for runs restored from before this page was loaded.*');
+  pdPromptText.classList.toggle('plain-text', !md);
+  setPromptOutputTab('answer');
+  pdCopy.disabled = true;
+  pdResult.hidden = true;
+  pdTerm.hidden = false;
+  pdTerm.innerHTML = '';
+  pdRunTitle.textContent = '';
+  pdRunPill.textContent = 'running';
+  pdRunPill.className = 'pill pill-running';
+  let detail = null;
+  try {
+    const { res, body } = await fetchJSON(`/api/prompts/${id}`);
+    if (res.status === 404 || (!res.ok && !body)) {
+      // In-memory registry lost the run (e.g. server restarted); drop the stale button.
+      removePromptRunButton(id);
+      promptDialogRunId = null;
+      promptDialog.close();
+      showToast((body && body.error) || 'unknown prompt run');
+      return;
+    }
+    if (res.ok) detail = body;
+  } catch (err) {
+    promptDialogRunId = null;
+    showToast(`failed to load run: ${err}`);
+    return;
+  }
+  if (!detail) { promptDialogRunId = null; showToast('failed to load run'); return; }
+  const entry = promptRuns.get(id);
+  pdRunTitle.textContent = entry ? entry.label : (detail.name || 'Prompt');
+  pdRunTitle.title = pdRunTitle.textContent;
+  pdRunPill.textContent = detail.status;
+  pdRunPill.className = `pill pill-${detail.status}`;
+  if (detail.status !== 'running') {
+    renderPromptResult(detail);
+    promptDialog.showModal();
+    return;
+  }
+  pdCopy.disabled = true;
+  promptDialog.showModal();
+  // xterm must be created after the dialog is laid out, then fitted.
+  promptTerm = new Terminal({ fontSize: 12, cursorBlink: false, disableStdin: true });
+  promptFitAddon = new FitAddon.FitAddon();
+  promptTerm.loadAddon(promptFitAddon);
+  promptTerm.open(pdTerm);
+  requestAnimationFrame(() => { try { promptFitAddon.fit(); } catch (_) { /* not laid out yet */ } });
+  const es = new EventSource(api(`/api/prompts/${id}/events`));
+  promptEventSource = es;
+  es.addEventListener('output', (e) => {
+    try { promptTerm.write(JSON.parse(e.data).data); } catch (_) { /* ignore malformed frame */ }
+  });
+  es.addEventListener('exit', () => {
+    es.close();
+    promptEventSource = null;
+    disposePromptTerm();
+    loadPromptResult(id);
+  });
+  es.onerror = () => {
+    const entryNow = promptRuns.get(id);
+    if (entryNow && entryNow.status === 'running') setConn(false);
+  };
+}
+
+pdOutputTabs.addEventListener('click', (ev) => {
+  const btn = ev.target.closest ? ev.target.closest('.prompt-tab') : null;
+  if (!btn || !btn.dataset.tab) return;
+  setPromptOutputTab(btn.dataset.tab);
+});
+pdClose.addEventListener('click', () => promptDialog.close());
+promptDialog.addEventListener('close', () => { disposePromptTerm(); promptDialogRunId = null; });
+
+pdCopy.addEventListener('click', async () => {
+  const text = currentResultText;
+  const markCopied = () => {
+    pdCopy.textContent = 'Copied ✓';
+    setTimeout(() => { pdCopy.textContent = 'Copy to clipboard'; }, 2000);
+  };
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      markCopied();
+      return;
+    }
+    throw new Error('clipboard API unavailable');
+  } catch (_) {
+    // Fallback for non-secure contexts: hidden textarea + execCommand.
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      if (ok) { markCopied(); return; }
+      throw new Error('execCommand rejected');
+    } catch (_2) {
+      showToast('copy failed — select the text and copy manually');
+    }
+  }
+});
+
+pdDismiss.addEventListener('click', async () => {
+  const id = promptDialogRunId;
+  if (!id) { promptDialog.close(); return; }
+  const entry = promptRuns.get(id);
+  const label = entry ? entry.label : 'this prompt';
+  if (entry && entry.status === 'running') {
+    if (!confirm(`Stop the running prompt '${label}'?`)) return;
+  }
+  try {
+    await fetch(api(`/api/prompts/${id}/close`), { method: 'POST' });
+  } catch (_) { /* server unreachable — button is removed regardless */ }
+  removePromptRunButton(id);
+  promptDialog.close();
+  showToast(`Prompt '${label}' dismissed`);
+});
+
+async function restorePromptRuns() {
+  try {
+    const { res, body } = await fetchJSON('/api/prompts');
+    if (!res.ok) return;
+    for (const run of body.runs || []) renderPromptRunButton(run);
+  } catch (_) { /* ignore */ }
+}
 
 /* ---------- tiles ---------- */
 
@@ -787,6 +1311,7 @@ async function restoreSessions() {
 
 pollHealth();
 restoreSessions();
+restorePromptRuns();
 
 /* ---------- settings (global configuration) ---------- */
 
@@ -865,6 +1390,57 @@ function autoCheckIncludeFromEvent(ev) {
 
 function escapeHtml(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+/* Markdown rendering for the prompt dialog's Answer and Prompt tabs.
+ * markdown-it parses, highlight.js highlights fenced code, DOMPurify
+ * sanitizes the resulting HTML (raw HTML is disabled in the parser and
+ * stripped again after the sanitize pass). If any library fails to load,
+ * fall back to escaped plain text so the run output stays readable. */
+const mdSanitize = window.DOMPurify
+  ? (html) => window.DOMPurify.sanitize(html, { USE_PROFILES: { html: true }, ADD_ATTR: ['target'] })
+  : null;
+const md = (window.markdownit && mdSanitize)
+  ? window.markdownit({
+      html: false,
+      linkify: true,
+      breaks: true,
+      highlight(code, lang) {
+        const hljs = window.hljs;
+        if (hljs) {
+          try {
+            if (lang && hljs.getLanguage(lang)) {
+              return hljs.highlight(code, { language: lang, ignoreIllegals: true }).value;
+            }
+            return hljs.highlightAuto(code).value;
+          } catch (_) { /* fall through to escaped code */ }
+        }
+        return escapeHtml(code);
+      },
+    })
+  : null;
+
+// Open rendered links in a new tab without leaking the opener.
+if (md) {
+  const defaultLinkOpen = md.renderer.rules.link_open ||
+    ((tokens, idx, options, env, self) => self.renderToken(tokens, idx, options));
+  md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
+    tokens[idx].attrSet('target', '_blank');
+    tokens[idx].attrSet('rel', 'noopener noreferrer');
+    return defaultLinkOpen(tokens, idx, options, env, self);
+  };
+}
+
+function renderMarkdown(text) {
+  const source = String(text ?? '');
+  if (!md) return escapeHtml(source);
+  return mdSanitize(md.render(source));
+}
+
+// Set an element's content to rendered Markdown. Plain-text fallback path
+// uses escaped HTML with newlines preserved by CSS white-space: pre-wrap.
+function setMarkdown(el, text) {
+  if (el) el.innerHTML = renderMarkdown(text);
 }
 
 function sanitizeKey(key) { return key.replace(/[^A-Za-z0-9_]/g, '-'); }

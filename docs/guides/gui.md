@@ -46,6 +46,11 @@ The xterm.js terminal assets load from the jsDelivr CDN at
 network access; there is no bundled offline fallback. If the CDN is
 unreachable the page loads without a working terminal.
 
+The Markdown rendering libraries used by the prompt dialog (markdown-it,
+DOMPurify and highlight.js) are vendored under `arkai/static/vendor/` and
+served with the rest of the GUI, so the prompt output and prompt tabs work
+offline. To update them, replace the files in that directory.
+
 The server itself is otherwise standard-library only; no extra Python
 dependencies are installed for it.
 
@@ -67,6 +72,74 @@ Hovering a tile gives its terminal keyboard focus (focus follows
 mouse): moving the pointer over a tile without clicking makes that tile
 active and routes keyboard input to its terminal.
 Pressing `Ctrl+Alt+Arrow` moves focus to the tile in that direction (tiles are compared by their top-left corners; the nearest tile in the direction wins). The pointer is moved to the center of the newly focused tile so focus follows mouse stays consistent. On GNOME, disable the default Ctrl+Alt+Arrow workspace shortcuts for this to work.
+
+## The New prompt button
+
+The **New prompt** button in the top bar launches `arkai agent prompt` in the
+background — a one-shot, non-interactive agent run — without opening a session
+tile. Clicking it opens a dialog with these fields:
+
+- **Prompt** — the text passed to the agent as its final argument.
+- **CWD** *(optional)* — directory to run the prompt in. Leave empty to use the
+  default working directory. When a directory is set, the dialog loads the
+  effective configuration for that directory (defaults < user config <
+  `.arkai.yaml` in the directory) and shows the detected defaults next to the
+  agent selector; the agent list, mode hint, and credential status are taken
+  from that directory's configuration. Invalid paths block the run. A
+  **Browse…** button opens the system folder picker.
+- **Name** *(optional)* — shown on the toolbar button for this run. If left
+  empty, buttons are labelled `Prompt 1`, `Prompt 2`, …
+- **Agent** — the agent to run (same set as the new-session dialog), defaulting
+  to the configured `agent.name`.
+- **Run against** — three mutually exclusive targets:
+  - **Configured default** — no inference flags; the agent uses your
+    `agent.mode` from configuration (shown next to the option, with the cloud
+    default when the mode is `cloud`).
+  - **Local inference server** — passes `--local`.
+  - **Cloud** — passes `--cloud openai`, `--cloud vertex` or `--cloud custom`.
+    Unconfigured providers fail inside `arkai agent prompt` and the error text
+    is shown when the run finishes.
+- **Model** *(optional)* — passed as `--model <name>`; empty means the
+  configured default.
+
+Runs appear in the toolbar as pill buttons with a colored status dot
+(accent = running, green = done, red = failed, yellow = dismissed) and update
+in place as they progress. Clicking a running pill opens a dialog with two tabs:
+**Answer** (selected by default) and **Prompt**. The **Answer** tab streams the
+run's combined output live while it is running and shows the answer (stdout) or
+the error message (stderr for a failed run) once finished, with a **Copy to
+clipboard** button. The **Prompt** tab shows the requested prompt in a
+scrollable, read-only view; because the server never returns the prompt
+text, this tab is populated from the request made in the current page — runs
+restored after a page reload show a note instead. While a run is active a toast
+reports whether it finished or failed, even if no dialog is open.
+
+Both tabs render their text as Markdown (headings, lists, tables, block quotes,
+links, and fenced code blocks with highlight.js syntax highlighting); raw HTML
+in the text is not rendered. Copy to clipboard still copies the raw source.
+The live output stream in the **Answer** tab is shown as a plain terminal while
+the run is in flight and switches to the rendered Markdown answer when it
+finishes.
+
+The **Dismiss** button removes a run's toolbar button; if the run is still
+active it first asks for confirmation and then stops it (SIGTERM to the process
+group, escalating to SIGKILL after 3 seconds). **Close** just closes the
+dialog — the run keeps going and its button stays in the toolbar.
+
+Prompt runs honor `server.cache_credentials` the same way sessions do: when
+the keychain-backed custom cloud provider is configured, cached credentials are
+injected into the run's environment in memory only, and the dialog shows the
+same **Unlock cloud credentials** / **Forget cached credentials** controls as
+the new-session dialog (the unlock reads the keychain for the CWD directory, or
+the default working directory when no CWD is set). Set
+`server.cache_credentials: false` to disable injection and prompt per run.
+
+Runs are tracked in memory only: toolbar buttons and finished results disappear
+when the server restarts, the same as session tiles. `arkai server stop`
+terminates any in-flight prompt runs along with the sessions it owns.
+
+Configuration keys and CLI behavior are unchanged by this feature. The dialog's
+`/api/prompt-config` endpoint is internal to the GUI.
 
 ## Tiling and docking
 
