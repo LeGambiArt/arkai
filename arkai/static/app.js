@@ -570,7 +570,6 @@ const pdModel = document.getElementById('pd-model');
 const pdPrompt = document.getElementById('pd-prompt');
 const pdCwd = document.getElementById('pd-cwd');
 const pdBrowse = document.getElementById('pd-browse');
-const pdConfigBox = document.getElementById('pd-config');
 const pdDefaultHint = document.getElementById('pd-default-hint');
 const pdFormError = document.getElementById('prompt-form-error');
 const pdCancel = document.getElementById('pd-cancel');
@@ -686,6 +685,7 @@ function resetPromptForm() {
   pdCwd.value = '';
   pdFormError.hidden = true;
   pdFormError.textContent = '';
+  delete pdFormError.dataset.kind;
   pdRunBtn.disabled = false;
   const def = promptForm.querySelector('input[name="pd-target"][value="default"]');
   if (def) def.checked = true;
@@ -705,6 +705,7 @@ function showPromptOutputView() {
 function showPromptFormError(msg) {
   pdFormError.textContent = msg;
   pdFormError.hidden = false;
+  pdFormError.dataset.kind = 'form';
 }
 
 let promptConfigTimer = null;
@@ -712,9 +713,9 @@ let promptConfigSeq = 0;
 let promptConfigOk = true; // no CWD: server config is always usable
 
 function promptConfigError(msg) {
-  pdConfigBox.classList.add('error');
-  pdConfigBox.textContent = msg;
   pdAgent.innerHTML = '';
+  showPromptFormError(msg);
+  pdFormError.dataset.kind = 'config';
   promptConfigOk = false;
   pdRunBtn.disabled = true;
 }
@@ -733,7 +734,7 @@ async function fetchPromptConfig() {
       pdDefaultHint.textContent = 'unavailable';
       return;
     }
-    applyPromptConfig(body, true);
+    applyPromptConfig(body);
   } catch (err) {
     if (seq !== promptConfigSeq) return;
     promptConfigError(`config lookup failed: ${err}`);
@@ -748,7 +749,7 @@ async function fetchPromptConfigDefault() {
     const { res, body } = await fetchJSON('/api/prompt-config');
     if (seq !== promptConfigSeq) return;
     if (!res.ok) throw new Error((body && body.error) || `status ${res.status}`);
-    applyPromptConfig(body, false);
+    applyPromptConfig(body);
   } catch (_) {
     if (seq !== promptConfigSeq) return;
     pdAgent.innerHTML = '';
@@ -756,17 +757,16 @@ async function fetchPromptConfigDefault() {
     opt.value = 'opencode';
     opt.textContent = 'opencode';
     pdAgent.appendChild(opt);
-    pdConfigBox.classList.remove('error');
-    pdConfigBox.textContent = 'Could not load agents — check connection.';
     pdDefaultHint.textContent = 'unavailable';
+    showPromptFormError('Could not load agents — check connection.');
+    pdFormError.dataset.kind = 'config';
     // Fallback agent is still usable: the server validates agent on submit.
     promptConfigOk = true;
     pdRunBtn.disabled = false;
   }
 }
 
-function applyPromptConfig(body, projectScoped) {
-  pdConfigBox.classList.remove('error');
+function applyPromptConfig(body) {
   pdAgent.innerHTML = '';
   for (const agent of body.valid_agents || []) {
     const opt = document.createElement('option');
@@ -779,21 +779,13 @@ function applyPromptConfig(body, projectScoped) {
   let hint = `agent.mode: ${mode}`;
   if (mode === 'cloud') hint += `, cloud default: ${body.cloud_default || 'none'}`;
   pdDefaultHint.textContent = hint;
-  if (projectScoped) {
-    let text = `Default agent: ${body.default_agent}\n` +
-      `agent.mode: ${body.agent_mode}\n` +
-      (body.has_project_config ? 'Loaded .arkai.yaml from this directory' : 'No .arkai.yaml in this directory — using defaults');
-    pdConfigBox.textContent = text;
-  } else {
-    pdConfigBox.textContent = 'No CWD — using the default configuration.';
+  if (pdFormError.dataset.kind === 'config') {
+    pdFormError.hidden = true;
+    pdFormError.textContent = '';
+    delete pdFormError.dataset.kind;
   }
   promptConfigOk = true;
   pdRunBtn.disabled = false;
-}
-
-function resetPromptDefaults() {
-  pdConfigBox.classList.remove('error');
-  return fetchPromptConfigDefault();
 }
 
 newPromptBtn.addEventListener('click', () => {
@@ -839,6 +831,8 @@ promptForm.addEventListener('submit', async (ev) => {
   if (!promptConfigOk) return;
   pdRunBtn.disabled = true;
   pdFormError.hidden = true;
+  pdFormError.textContent = '';
+  delete pdFormError.dataset.kind;
   const checked = promptForm.querySelector('input[name="pd-target"]:checked');
   const rawTarget = checked ? checked.value : 'default';
   const cwd = pdCwd.value.trim();

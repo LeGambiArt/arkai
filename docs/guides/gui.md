@@ -80,18 +80,17 @@ background — a one-shot, non-interactive agent run — without opening a sessi
 tile. Clicking it opens a dialog with these fields:
 
 - **Prompt** — the text passed to the agent as its final argument.
-- **CWD** *(optional)* — directory to run the prompt in. Leave empty to use the
-  default working directory. When a directory is set, the dialog loads the
-  effective configuration for that directory (defaults < user config <
-  `.arkai.yaml` in the directory) and shows the detected defaults next to the
-  agent selector; the agent list and mode hint are taken
-  from that directory's configuration. Invalid paths block the run. A
-  **Browse…** button opens the system folder picker.
-- **Name** *(optional)* — shown on the toolbar button for this run. If left
+- **Working directory** *(optional)* — directory to run the prompt in. Leave
+  empty to use the default working directory. When a directory is set, the
+  dialog loads the effective configuration for that directory (defaults < user
+  config < `.arkai.yaml` in the directory); the agent list and the mode hint
+  next to **Inference Engine** are taken from that configuration. Invalid paths
+  block the run. A **Browse…** button opens the system folder picker.
+- **Prompt Name** *(optional)* — shown on the toolbar button for this run. If left
   empty, buttons are labelled `Prompt 1`, `Prompt 2`, …
 - **Agent** — the agent to run (same set as the new-session dialog), defaulting
   to the configured `agent.name`.
-- **Run against** — three mutually exclusive targets:
+- **Inference Engine** — three mutually exclusive targets:
   - **Configured default** — no inference flags; the agent uses your
     `agent.mode` from configuration (shown next to the option, with the cloud
     default when the mode is `cloud`).

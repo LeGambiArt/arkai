@@ -436,7 +436,6 @@ def test_prompt_config_summary_uses_project_agent(tmp_path, monkeypatch):
     summary = server.prompt_config_summary(str(project))
     assert summary["default_agent"] == "codex"
     assert summary["project"] == str(project.resolve())
-    assert summary["has_project_config"] is True
     assert "cloud_credentials" not in summary
     assert "api_key" not in summary
 
@@ -448,7 +447,6 @@ def test_prompt_config_summary_without_project_uses_cwd(tmp_path, monkeypatch):
 
     summary = server.prompt_config_summary(None)
     assert summary["project"] is None
-    assert summary["has_project_config"] is False
     assert sorted(summary["valid_agents"]) == summary["valid_agents"]
 
 

@@ -58,21 +58,20 @@
       <label>Prompt
         <textarea id="pd-prompt" name="prompt" rows="6" required></textarea>
       </label>
-      <label>CWD <span class="muted">(optional — directory to run the prompt in)</span>
+      <label>Working directory
         <span class="project-field">
           <input type="text" id="pd-cwd" name="cwd" placeholder="default working directory" autocomplete="off">
           <button type="button" id="pd-browse">Browse…</button>
         </span>
       </label>
-      <div id="pd-config" class="config-summary muted">Leave CWD empty to run with the default working directory.</div>
-      <label>Name <span class="muted">(optional — shown on the toolbar button)</span>
+      <label>Prompt Name
         <input type="text" id="pd-name" name="name" maxlength="80" autocomplete="off">
       </label>
       <label>Agent
         <select id="pd-agent" name="agent"></select>
       </label>
       <fieldset>
-        <legend>Run against</legend>
+        <legend>Inference Engine</legend>
         <label class="radio-row"><input type="radio" name="pd-target" value="default" checked> Configured default (<span id="pd-default-hint"></span>)</label>
         <label class="radio-row"><input type="radio" name="pd-target" value="local"> Local inference server</label>
         <label class="radio-row"><input type="radio" name="pd-target" value="cloud:openai"> Cloud: openai</label>
