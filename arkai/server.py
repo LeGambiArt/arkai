@@ -34,7 +34,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from arkai import cloud_provider, config_web, credential_cache, utils
+from arkai import cloud_provider, config_web, credential_cache, prompt_runs, utils
 from arkai import config as arkai_config
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -127,6 +127,32 @@ def config_summary(project):
         "wtmcp_enabled": arkai_config.get_config_value(
             cfg, "wtmcp.enabled", arkai_config.DEFAULTS["wtmcp"]["enabled"]
         ),
+        "cloud_credentials": credential_cache.status_for_config(
+            cfg,
+            _CREDENTIAL_CACHE,
+            arkai_config.get_config_value(cfg, "server.cache_credentials", True),
+        ),
+    }
+
+
+def prompt_config_summary(project=None):
+    """Effective config summary for the new-prompt dialog (pure, no secrets)."""
+    if project:
+        resolved = _validate_project(project)
+    else:
+        resolved = "/tmp"
+    cfg = arkai_config.load_config(project_dir=resolved)
+    has_project_config = bool(project) and os.path.exists(os.path.join(resolved, ".arkai.yaml"))
+    return {
+        "project": resolved if project else None,
+        "has_project_config": has_project_config,
+        "valid_agents": sorted(arkai_config.VALID_AGENTS),
+        "default_agent": arkai_config.get_config_value(
+            cfg, "agent.name", arkai_config.DEFAULTS["agent"]["name"]
+        ),
+        "agent_mode": arkai_config.get_config_value(cfg, "agent.mode", "local"),
+        "cloud_services": list(arkai_config.CLOUD_SERVICES),
+        "cloud_default": arkai_config.get_config_value(cfg, "agent.cloud.default"),
         "cloud_credentials": credential_cache.status_for_config(
             cfg,
             _CREDENTIAL_CACHE,
@@ -491,9 +517,17 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_project_config_get()
         if path == "/api/sessions":
             return self._json(200, {"sessions": MANAGER.list_sessions()})
+        if path == "/api/prompt-config":
+            return self._handle_prompt_config()
+        if path == "/api/prompts":
+            return self._json(200, {"runs": prompt_runs.PROMPT_MANAGER.list()})
         parts = path.strip("/").split("/")
         if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "events":
             return self._handle_events(parts[2])
+        if len(parts) == 3 and parts[:2] == ["api", "prompts"]:
+            return self._handle_prompt_detail(parts[2])
+        if len(parts) == 4 and parts[:2] == ["api", "prompts"] and parts[3] == "events":
+            return self._handle_prompt_events(parts[2])
         if path.startswith("/static/"):
             return self._static(path[len("/static/") :])
         return self._not_found()
@@ -505,6 +539,8 @@ class Handler(BaseHTTPRequestHandler):
         parts = path.strip("/").split("/")
         if path == "/api/sessions":
             return self._handle_create()
+        if path == "/api/prompts":
+            return self._handle_prompt_create()
         if path == "/api/pick-directory":
             return self._handle_pick_directory()
         if path == "/api/mouse/warp":
@@ -524,6 +560,11 @@ class Handler(BaseHTTPRequestHandler):
                 if code == 404:
                     return self._json(404, {"error": "unknown session"})
                 return self._empty(204)
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "prompts" and parts[3] == "close":
+            code = prompt_runs.PROMPT_MANAGER.close(parts[2])
+            if code == 404:
+                return self._json(404, {"error": "unknown prompt run"})
+            return self._empty(204)
         return self._not_found()
 
     def do_PUT(self):
@@ -682,6 +723,86 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(500, {"error": f"failed to start session: {exc}"})
         return self._json(201, session.to_dict())
 
+    def _handle_prompt_config(self):
+        qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        project = (qs.get("project") or [None])[0] or None
+        try:
+            summary = prompt_config_summary(project)
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+        except Exception as exc:
+            return self._json(400, {"error": f"failed to load config: {exc}"})
+        return self._json(200, summary)
+
+    def _handle_prompt_detail(self, run_id):
+        run = prompt_runs.PROMPT_MANAGER.get(run_id)
+        if run is None:
+            return self._json(404, {"error": "unknown prompt run"})
+        return self._json(200, run.detail_dict())
+
+    def _handle_prompt_create(self):
+        body = self._read_body()
+        if body is None:
+            return self._json(413, {"error": "body too large"})
+        try:
+            payload = json.loads(body or b"{}")
+        except json.JSONDecodeError:
+            return self._json(400, {"error": "invalid JSON body"})
+        if not isinstance(payload, dict):
+            return self._json(400, {"error": "expected JSON object"})
+        name = payload.get("name", "")
+        agent = payload.get("agent", "")
+        target = payload.get("target", "default")
+        cloud_service = payload.get("cloud_service")
+        model = payload.get("model")
+        cwd = payload.get("cwd")
+        prompt_text = payload.get("prompt", "")
+        if cwd is not None and not isinstance(cwd, str):
+            return self._json(400, {"error": "cwd must be a string"})
+        cwd = (cwd or "").strip() or None
+        if not isinstance(name, str):
+            return self._json(400, {"error": "name must be a string"})
+        if not isinstance(agent, str):
+            return self._json(400, {"error": "agent must be a string"})
+        if not isinstance(target, str):
+            return self._json(400, {"error": "target must be a string"})
+        if cloud_service is not None and not isinstance(cloud_service, str):
+            return self._json(400, {"error": "cloud_service must be a string"})
+        if model is not None and not isinstance(model, str):
+            return self._json(400, {"error": "model must be a string"})
+        if not isinstance(prompt_text, str):
+            return self._json(400, {"error": "prompt must be a string"})
+        try:
+            if cwd is not None:
+                cwd = _validate_project(cwd)
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+        # Inject cached keychain credentials for the effective working directory
+        # (explicit CWD, or the server's cwd), honoring server.cache_credentials.
+        effective_cwd = cwd or "/tmp"
+        try:
+            credential_env = _session_credential_bindings(effective_cwd)
+        except RuntimeError as exc:
+            return self._json(400, {"error": str(exc)})
+        except Exception as exc:
+            return self._json(400, {"error": f"failed to load config: {exc}"})
+        try:
+            run = prompt_runs.PROMPT_MANAGER.create(
+                name,
+                agent,
+                target,
+                cloud_service,
+                model,
+                prompt_text,
+                cwd=cwd,
+                credential_env=credential_env,
+            )
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+        except RuntimeError as exc:
+            return self._json(500, {"error": str(exc)})
+        return self._json(201, run.to_dict())
+
     def _handle_credentials_unlock(self):
         body = self._read_body()
         if body is None:
@@ -691,10 +812,8 @@ class Handler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             return self._json(400, {"error": "invalid JSON body"})
         project = payload.get("project") if isinstance(payload, dict) else None
-        if not project:
-            return self._json(400, {"error": "project is required"})
         try:
-            resolved = _validate_project(project)
+            resolved = _validate_project(project) if project else "/tmp"
         except ValueError as exc:
             return self._json(400, {"error": str(exc)})
         try:
@@ -783,6 +902,53 @@ class Handler(BaseHTTPRequestHandler):
             pass
         finally:
             MANAGER.unsubscribe(session, q)
+
+    def _handle_prompt_events(self, run_id):
+        import queue as queue_mod
+
+        run = prompt_runs.PROMPT_MANAGER.get(run_id)
+        if run is None:
+            return self._json(404, {"error": "unknown prompt run"})
+
+        q = queue_mod.Queue(maxsize=256)
+        buffered = prompt_runs.PROMPT_MANAGER.subscribe(run, q)
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+
+        def send(event, data):
+            self.wfile.write(f"event: {event}\ndata: {data}\n\n".encode())
+            self.wfile.flush()
+
+        try:
+            for chunk in buffered:
+                send("output", json.dumps({"data": chunk}))
+            last_keepalive = time.time()
+            while True:
+                try:
+                    item = q.get(timeout=1.0)
+                except queue_mod.Empty:
+                    item = "__keepalive__"
+                if item is None:
+                    break
+                if item == "__keepalive__":
+                    if time.time() - last_keepalive >= KEEPALIVE_SECONDS:
+                        self.wfile.write(b": keepalive\n\n")
+                        self.wfile.flush()
+                        last_keepalive = time.time()
+                    continue
+                event, data = item
+                send(event, data)
+                if event == "exit":
+                    break
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            prompt_runs.PROMPT_MANAGER.unsubscribe(run, q)
 
     def _static(self, rel):
         import posixpath
@@ -1465,6 +1631,7 @@ def _serve(port: int) -> int:
     finally:
         try:
             MANAGER.close_all()
+            prompt_runs.PROMPT_MANAGER.close_all()
         finally:
             server.shutdown()
             server.server_close()

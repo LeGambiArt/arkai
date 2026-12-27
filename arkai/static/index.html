@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Arkai GUI</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.min.css">
+<link rel="stylesheet" href="/static/vendor/github-dark.min.css">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -12,7 +13,9 @@
   <h1>Arkai GUI</h1>
   <div class="spacer"></div>
   <span id="conn" class="conn conn-ok">connected</span>
+  <div id="prompt-runs" class="prompt-runs" aria-live="polite"></div>
   <button id="settings-btn">Settings</button>
+  <button id="new-prompt-btn">New prompt</button>
   <button id="new-session-btn" class="primary">New session</button>
 </header>
 <main id="tiles"></main>
@@ -55,6 +58,77 @@
   </form>
 </dialog>
 
+<dialog id="prompt-dialog">
+  <div id="prompt-create-view">
+    <form method="dialog" id="prompt-form">
+      <h2>New prompt</h2>
+      <label>Prompt
+        <textarea id="pd-prompt" name="prompt" rows="6" required></textarea>
+      </label>
+      <label>CWD <span class="muted">(optional — directory to run the prompt in)</span>
+        <span class="project-field">
+          <input type="text" id="pd-cwd" name="cwd" placeholder="default working directory" autocomplete="off">
+          <button type="button" id="pd-browse">Browse…</button>
+        </span>
+      </label>
+      <div id="pd-config" class="config-summary muted">Leave CWD empty to run with the default working directory.</div>
+      <div id="pd-credentials" class="credential-status muted" hidden>
+        <span id="pd-credentials-text"></span>
+        <div class="credential-actions">
+          <button type="button" id="pd-unlock" class="linklike">Unlock cloud credentials</button>
+          <button type="button" id="pd-forget" class="linklike">Forget cached credentials</button>
+        </div>
+      </div>
+      <label>Name <span class="muted">(optional — shown on the toolbar button)</span>
+        <input type="text" id="pd-name" name="name" maxlength="80" autocomplete="off">
+      </label>
+      <label>Agent
+        <select id="pd-agent" name="agent"></select>
+      </label>
+      <fieldset>
+        <legend>Run against</legend>
+        <label class="radio-row"><input type="radio" name="pd-target" value="default" checked> Configured default (<span id="pd-default-hint"></span>)</label>
+        <label class="radio-row"><input type="radio" name="pd-target" value="local"> Local inference server</label>
+        <label class="radio-row"><input type="radio" name="pd-target" value="cloud:openai"> Cloud: openai</label>
+        <label class="radio-row"><input type="radio" name="pd-target" value="cloud:vertex"> Cloud: vertex</label>
+        <label class="radio-row"><input type="radio" name="pd-target" value="cloud:custom"> Cloud: custom</label>
+      </fieldset>
+      <label>Model <span class="muted">(optional)</span>
+        <input type="text" id="pd-model" name="model" autocomplete="off" placeholder="default from configuration">
+      </label>
+      <p class="config-summary error" id="prompt-form-error" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" id="pd-cancel">Cancel</button>
+        <button type="submit" id="pd-run" class="primary">Run</button>
+      </div>
+    </form>
+  </div>
+  <div id="prompt-output-view" hidden>
+    <div class="prompt-run-head">
+      <span class="prompt-run-title" id="pd-run-title"></span>
+      <span class="pill pill-running" id="pd-run-pill">running</span>
+    </div>
+    <div class="prompt-tabs" role="tablist" id="pd-output-tabs">
+      <button type="button" role="tab" class="prompt-tab active" id="pd-tab-answer" data-tab="answer" aria-selected="true" aria-controls="pd-answer-panel">Answer</button>
+      <button type="button" role="tab" class="prompt-tab" id="pd-tab-prompt" data-tab="prompt" aria-selected="false" aria-controls="pd-prompt-panel">Prompt</button>
+    </div>
+    <div id="pd-answer-panel" role="tabpanel" aria-labelledby="pd-tab-answer">
+      <div id="pd-output-wrap">
+        <div id="pd-term" class="term-host prompt-term-host"></div>
+        <div id="pd-result" class="prompt-result markdown-body" hidden></div>
+      </div>
+    </div>
+    <div id="pd-prompt-panel" role="tabpanel" aria-labelledby="pd-tab-prompt" hidden>
+      <div id="pd-prompt-text" class="prompt-prompt-text markdown-body" tabindex="0"></div>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" id="pd-copy" disabled>Copy to clipboard</button>
+      <button type="button" id="pd-dismiss">Dismiss</button>
+      <button type="button" id="pd-close">Close</button>
+    </div>
+  </div>
+</dialog>
+
 <dialog id="settings-dialog" class="settings-modal">
   <form method="dialog" id="settings-form">
     <div class="settings-head">
@@ -91,6 +165,9 @@
 <div id="toast" class="toast" hidden></div>
 <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js"></script>
+<script src="/static/vendor/markdown-it.min.js"></script>
+<script src="/static/vendor/purify.min.js"></script>
+<script src="/static/vendor/highlight.min.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

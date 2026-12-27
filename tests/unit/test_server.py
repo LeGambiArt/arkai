@@ -428,3 +428,36 @@ def test_config_summary_adds_cloud_credentials_without_secrets(tmp_path, monkeyp
         {"provider_id": "gw", "source": "environment", "cached": False}
     ]
     assert "key" not in cloud_credentials["providers"][0]
+
+
+def test_prompt_config_summary_uses_project_agent(tmp_path, monkeypatch):
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / ".arkai.yaml").write_text("agent:\n  name: codex\n")
+
+    config_home = tmp_path / "config-home"
+    config_home.mkdir()
+    monkeypatch.setattr(server.arkai_config.utils, "get_config_home", lambda: str(config_home))
+
+    summary = server.prompt_config_summary(str(project))
+    assert summary["default_agent"] == "codex"
+    assert summary["project"] == str(project.resolve())
+    assert summary["has_project_config"] is True
+    assert summary["cloud_credentials"]["cache_enabled"] is True
+    assert "api_key" not in summary
+
+
+def test_prompt_config_summary_without_project_uses_cwd(tmp_path, monkeypatch):
+    config_home = tmp_path / "config-home"
+    config_home.mkdir()
+    monkeypatch.setattr(server.arkai_config.utils, "get_config_home", lambda: str(config_home))
+
+    summary = server.prompt_config_summary(None)
+    assert summary["project"] is None
+    assert summary["has_project_config"] is False
+    assert sorted(summary["valid_agents"]) == summary["valid_agents"]
+
+
+def test_prompt_config_summary_rejects_missing_dir(tmp_path):
+    with pytest.raises(ValueError):
+        server.prompt_config_summary("/definitely/not/here-arkai-gui")

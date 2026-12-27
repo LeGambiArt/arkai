@@ -1,0 +1,23 @@
+Vendored third-party assets for the Arkai GUI prompt dialog
+===========================================================
+
+These files are copied verbatim from the npm packages listed below. They are
+unmodified upstream builds. Update them by replacing the file with the
+corresponding file from the same package version, or bump the version here and
+re-copy.
+
+markdown-it.min.js   npm package markdown-it@14.1.0, dist/markdown-it.min.js
+                      sha256 38c70a1e7ca91ab40e2d9e6e60129851a717ed1c7d4acbbdd41bf9503791cf68
+                      License: MIT (see file banner)
+
+purify.min.js         npm package dompurify@3.2.4, dist/purify.min.js
+                      sha256 8eb41b658831fab175fad9bcd00fcb2d84e0ed3a25a55053d4ecd4444b8b43a0
+                      License: Apache-2.0 OR MPL-2.0 (see file banner)
+
+highlight.min.js      npm package @highlightjs/cdn-assets@11.11.1, highlight.min.js
+                      sha256 c4a399dd6f488bc97a3546e3476747b3e714c99c57b9473154c6fb8d259b9381
+                      License: BSD-3-Clause (see file banner)
+
+github-dark.min.css   npm package @highlightjs/cdn-assets@11.11.1, styles/github-dark.min.css
+                      sha256 9f208d022102b1d0c7aebfecd8e42ca7997d5de636649d2b31ea63093d809019
+                      License: BSD-3-Clause (see file banner)
