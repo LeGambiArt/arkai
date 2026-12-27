@@ -24,6 +24,60 @@ const tileTemplate = document.getElementById('tile-template');
 const sessions = new Map(); // id -> {tile, term, fitAddon, eventSource, status}
 const dockState = new Map(); // sessionId -> 'left' | 'right' | 'top' | 'bottom'; insertion order = dock order per edge
 let activeId = null;
+/* ---------- theme (dark / light / auto) ---------- */
+const THEME_KEY = 'arkai-gui-theme';
+const THEME_ORDER = ['dark', 'light', 'auto']; // cycle order from the button
+const XTERM_THEMES = {
+  // dark replicates xterm.js 5.5.0 built-in defaults exactly (background
+  // #000000, foreground #ffffff, cursor #ffffff, cursorAccent #000000,
+  // selectionBackground rgba(255,255,255,0.3)) so tiles look unchanged.
+  dark: { background: '#000000', foreground: '#ffffff', cursor: '#ffffff',
+          cursorAccent: '#000000', selectionBackground: 'rgba(255, 255, 255, 0.3)' },
+  light: { background: '#ffffff', foreground: '#1f2328', cursor: '#1f2328',
+           cursorAccent: '#ffffff', selectionBackground: 'rgba(31, 35, 40, 0.18)' },
+};
+const colorSchemeQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
+
+function getThemeMode() {
+  try {
+    const m = localStorage.getItem(THEME_KEY);
+    if (m === 'light' || m === 'auto' || m === 'dark') return m;
+  } catch (e) { /* storage blocked: keep session-only mode */ }
+  return 'dark';
+}
+function resolveTheme(mode) {
+  if (mode === 'auto') return (colorSchemeQuery && colorSchemeQuery.matches) ? 'light' : 'dark';
+  return mode;
+}
+function applyTheme(mode) {
+  const resolved = resolveTheme(mode);
+  document.documentElement.dataset.theme = resolved;
+  document.documentElement.dataset.themeMode = mode;
+  const dark = document.getElementById('hljs-dark'), light = document.getElementById('hljs-light');
+  if (dark && light) { dark.disabled = (resolved === 'light'); light.disabled = (resolved !== 'light'); }
+  const termTheme = XTERM_THEMES[resolved];
+  for (const [, entry] of sessions) {
+    if (entry && entry.term) { try { entry.term.options.theme = termTheme; } catch (e) { /* disposed */ } }
+  }
+  try { if (promptTerm) promptTerm.options.theme = termTheme; } catch (e) { /* not declared yet (load) or disposed */ }
+  const btn = document.getElementById('theme-btn');
+  if (btn) {
+    const label = mode === 'auto' ? `auto (${resolved})` : mode;
+    btn.title = `Theme: ${label} — click to cycle dark → light → auto`;
+    btn.setAttribute('aria-label', `Theme: ${label}. Activate to cycle theme.`);
+  }
+}
+function cycleTheme() {
+  const next = THEME_ORDER[(THEME_ORDER.indexOf(getThemeMode()) + 1) % THEME_ORDER.length];
+  try { localStorage.setItem(THEME_KEY, next); } catch (e) { /* keep in-memory */ }
+  applyTheme(next);
+}
+if (colorSchemeQuery) {
+  colorSchemeQuery.addEventListener('change', () => { if (getThemeMode() === 'auto') applyTheme('auto'); });
+}
+document.getElementById('theme-btn').addEventListener('click', cycleTheme);
+applyTheme(getThemeMode());
+
 function setActive(id) {
   if (activeId === id) return;
   for (const [sid, s] of sessions) s.tile.classList.toggle('active', sid === id);
@@ -959,7 +1013,7 @@ async function openPromptOutput(id) {
   pdCopy.disabled = true;
   promptDialog.showModal();
   // xterm must be created after the dialog is laid out, then fitted.
-  promptTerm = new Terminal({ fontSize: 12, cursorBlink: false, disableStdin: true });
+  promptTerm = new Terminal({ fontSize: 12, cursorBlink: false, disableStdin: true, theme: XTERM_THEMES[resolveTheme(getThemeMode())] });
   promptFitAddon = new FitAddon.FitAddon();
   promptTerm.loadAddon(promptFitAddon);
   promptTerm.open(pdTerm);
@@ -1112,6 +1166,7 @@ function prepareTile(project, agent, name) {
     fontSize: 16,
     cursorBlink: true,
     allowProposedApi: true,
+    theme: XTERM_THEMES[resolveTheme(getThemeMode())],
   });
   const fitAddon = new FitAddon.FitAddon();
   term.loadAddon(fitAddon);

@@ -21,3 +21,6 @@ highlight.min.js      npm package @highlightjs/cdn-assets@11.11.1, highlight.min
 github-dark.min.css   npm package @highlightjs/cdn-assets@11.11.1, styles/github-dark.min.css
                       sha256 9f208d022102b1d0c7aebfecd8e42ca7997d5de636649d2b31ea63093d809019
                       License: BSD-3-Clause (see file banner)
+github.min.css        npm package @highlightjs/cdn-assets@11.11.1, styles/github.min.css
+                      sha256 3a9a5def8b9c311e5ae43abde85c63133185eed4f0d9f67fea4b00a8308cf066
+                      License: BSD-3-Clause (see file banner)
