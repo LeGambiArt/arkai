@@ -72,6 +72,7 @@ Hovering a tile gives its terminal keyboard focus (focus follows
 mouse): moving the pointer over a tile without clicking makes that tile
 active and routes keyboard input to its terminal.
 Pressing `Ctrl+Alt+Arrow` moves focus to the tile in that direction (tiles are compared by their top-left corners; the nearest tile in the direction wins). The pointer is moved to the center of the newly focused tile so focus follows mouse stays consistent. On GNOME, disable the default Ctrl+Alt+Arrow workspace shortcuts for this to work.
+Pressing `Shift+Enter` inside a tile's terminal sends a newline to the agent process instead of submitting the current input, matching the `Shift+Enter` behavior of a regular terminal. The browser terminal cannot report modifier state for Enter on its own, so the GUI forwards the xterm `modifyOtherKeys` sequence (`ESC [ 27 ; 2 ; 13 ~`), which the pi, omp and opencode TUIs recognise; plain `Enter` still submits.
 
 ## The New prompt button
 
