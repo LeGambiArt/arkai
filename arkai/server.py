@@ -137,10 +137,8 @@ def prompt_config_summary(project=None):
     else:
         resolved = "/tmp"
     cfg = arkai_config.load_config(project_dir=resolved)
-    has_project_config = bool(project) and os.path.exists(os.path.join(resolved, ".arkai.yaml"))
     return {
         "project": resolved if project else None,
-        "has_project_config": has_project_config,
         "valid_agents": sorted(arkai_config.VALID_AGENTS),
         "default_agent": arkai_config.get_config_value(
             cfg, "agent.name", arkai_config.DEFAULTS["agent"]["name"]
