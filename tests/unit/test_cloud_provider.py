@@ -802,23 +802,3 @@ def test_custom_cloud_environment_skips_keyring_when_all_bindings_injected(monke
         assert (
             environment[provider["api_key_environment_name"]] == f"secret-{provider['provider_id']}"
         )
-
-
-def test_resolve_keychain_credentials_partial_collects_failures(monkeypatch) -> None:
-    backend_type = type("TestKeychain", (), {"__module__": "keyring.backends.macos"})
-    monkeypatch.setitem(
-        sys.modules,
-        "keyring",
-        SimpleNamespace(
-            get_keyring=lambda: backend_type(),
-            get_password=lambda *_: None,
-        ),
-    )
-
-    resolved, failed = cloud_provider.resolve_keychain_credentials_partial(
-        [("a", "arkai/cloud", "missing")]
-    )
-
-    assert resolved == {}
-    assert [entry["provider_id"] for entry in failed] == ["a"]
-    assert "missing" in failed[0]["message"]

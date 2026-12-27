@@ -37,7 +37,7 @@ Pinned tokens must match `[A-Za-z0-9._~-]+`; other values are rejected by
 
 ## Cloud credentials
 
-Each session tile is an `arkai agent start` process, so without help every new session would re-resolve keychain-backed cloud provider credentials and could prompt for the keychain password again. The GUI server can resolve keychain credentials once per server run and pass them to session children in memory only; it never writes them to disk. The new-session dialog shows a credentials status line with "Unlock cloud credentials" (reads the keychain for the project currently typed in the dialog and caches the results) and "Forget cached credentials" (drops every cached key server-wide) buttons. Set `server.cache_credentials: false` to disable caching: the server then neither injects nor reads cached credentials for session starts, and the dialog buttons are disabled — set it to `true` (default) to re-enable. A project's `.arkai.yaml` that overrides the provider's `api_key` keychain item with a different `service`/`account` triggers exactly one fresh read; a project pointing at the same item is served from the cache; a project switching to `source: environment` or removing `api_key` triggers no keychain access at all. Cached entries survive config edits for the server process lifetime, so a re-`keyring set` after unlock is invisible to the server until you forget or restart it.
+Each session tile is an `arkai agent start` process, so without help every new session would re-resolve keychain-backed cloud provider credentials and could prompt for the keychain password again. The GUI server can resolve keychain credentials once per server run and pass them to session children in memory only; it never writes them to disk. Credentials are resolved lazily on first use — start a session or run a prompt and the keychain is read then, prompting once for all missing items if needed. Cached keys stay in the server process for its lifetime; open **Settings** and use the **Forget credentials** button next to the `server.cache_credentials` toggle to drop every cached key server-wide (the keychain itself is not modified). Set `server.cache_credentials: false` to disable caching: the server then neither injects nor reads cached credentials for session starts or prompt runs, and credentials are resolved — and may prompt — on every launch. A project's `.arkai.yaml` that overrides the provider's `api_key` keychain item with a different `service`/`account` triggers exactly one fresh read; a project pointing at the same item is served from the cache; a project switching to `source: environment` or removing `api_key` triggers no keychain access at all. Cached entries survive config edits for the server process lifetime, so a re-`keyring set` is invisible to the server until you forget or restart it.
 
 ## Requirements
 
@@ -84,7 +84,7 @@ tile. Clicking it opens a dialog with these fields:
   default working directory. When a directory is set, the dialog loads the
   effective configuration for that directory (defaults < user config <
   `.arkai.yaml` in the directory) and shows the detected defaults next to the
-  agent selector; the agent list, mode hint, and credential status are taken
+  agent selector; the agent list and mode hint are taken
   from that directory's configuration. Invalid paths block the run. A
   **Browse…** button opens the system folder picker.
 - **Name** *(optional)* — shown on the toolbar button for this run. If left
@@ -128,11 +128,9 @@ dialog — the run keeps going and its button stays in the toolbar.
 
 Prompt runs honor `server.cache_credentials` the same way sessions do: when
 the keychain-backed custom cloud provider is configured, cached credentials are
-injected into the run's environment in memory only, and the dialog shows the
-same **Unlock cloud credentials** / **Forget cached credentials** controls as
-the new-session dialog (the unlock reads the keychain for the CWD directory, or
-the default working directory when no CWD is set). Set
-`server.cache_credentials: false` to disable injection and prompt per run.
+injected into the run's environment in memory only, resolved lazily on the
+first run that needs them. Set `server.cache_credentials: false` to disable
+injection and prompt per run.
 
 Runs are tracked in memory only: toolbar buttons and finished results disappear
 when the server restarts, the same as session tiles. `arkai server stop`
@@ -178,7 +176,7 @@ field and the merged configuration, detects out-of-band edits to the file
 (via a semantic hash; conflicts refuse the save and offer a Reload), and
 rejects anything invalid with inline errors. The project-scope `.arkai.yaml`
 is neither read nor written by this dialog.
-The **Server** tab edits the `server.*` keys (`enabled`, `port`, `token`, `open_browser`, `cache_credentials`) that were previously only editable with `arkai config edit --global` or by hand.
+The **Server** tab edits the `server.*` keys (`enabled`, `port`, `token`, `open_browser`, `cache_credentials`) that were previously only editable with `arkai config edit --global` or by hand. The `cache_credentials` row carries a **Forget credentials** button that drops every keychain credential cached by this server process (nothing is deleted from the keychain); it takes effect immediately and does not touch the saved configuration.
 
 ### Project configuration
 

@@ -127,11 +127,6 @@ def config_summary(project):
         "wtmcp_enabled": arkai_config.get_config_value(
             cfg, "wtmcp.enabled", arkai_config.DEFAULTS["wtmcp"]["enabled"]
         ),
-        "cloud_credentials": credential_cache.status_for_config(
-            cfg,
-            _CREDENTIAL_CACHE,
-            arkai_config.get_config_value(cfg, "server.cache_credentials", True),
-        ),
     }
 
 
@@ -153,11 +148,6 @@ def prompt_config_summary(project=None):
         "agent_mode": arkai_config.get_config_value(cfg, "agent.mode", "local"),
         "cloud_services": list(arkai_config.CLOUD_SERVICES),
         "cloud_default": arkai_config.get_config_value(cfg, "agent.cloud.default"),
-        "cloud_credentials": credential_cache.status_for_config(
-            cfg,
-            _CREDENTIAL_CACHE,
-            arkai_config.get_config_value(cfg, "server.cache_credentials", True),
-        ),
     }
 
 
@@ -545,8 +535,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_pick_directory()
         if path == "/api/mouse/warp":
             return self._handle_mouse_warp()
-        if path == "/api/credentials/unlock":
-            return self._handle_credentials_unlock()
         if path == "/api/credentials/forget":
             return self._handle_credentials_forget()
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "sessions":
@@ -802,29 +790,6 @@ class Handler(BaseHTTPRequestHandler):
         except RuntimeError as exc:
             return self._json(500, {"error": str(exc)})
         return self._json(201, run.to_dict())
-
-    def _handle_credentials_unlock(self):
-        body = self._read_body()
-        if body is None:
-            return self._json(413, {"error": "body too large"})
-        try:
-            payload = json.loads(body or b"{}")
-        except json.JSONDecodeError:
-            return self._json(400, {"error": "invalid JSON body"})
-        project = payload.get("project") if isinstance(payload, dict) else None
-        try:
-            resolved = _validate_project(project) if project else "/tmp"
-        except ValueError as exc:
-            return self._json(400, {"error": str(exc)})
-        try:
-            cfg = arkai_config.load_config(project_dir=resolved)
-        except Exception as exc:
-            return self._json(400, {"error": f"failed to load config: {exc}"})
-        try:
-            report = credential_cache.unlock_for_project(cfg, _CREDENTIAL_CACHE)
-        except ValueError as exc:
-            return self._json(400, {"error": str(exc)})
-        return self._json(200, report)
 
     def _handle_credentials_forget(self):
         return self._json(200, credential_cache.forget(_CREDENTIAL_CACHE))

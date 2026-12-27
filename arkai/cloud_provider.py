@@ -531,29 +531,6 @@ def resolve_keychain_credentials(references):
     return resolved
 
 
-def resolve_keychain_credentials_partial(references):
-    """Like resolve_keychain_credentials but collects failures instead of raising.
-
-    One bundle load serves all references. Returns (resolved, failed) where
-    `resolved` maps (provider_id, service, account) -> key and `failed` is a
-    list of {"provider_id": ..., "message": ...} dicts in reference order.
-    """
-    credential_cache = _KeychainCredentialCache(_load_system_keyring())
-    resolved: dict[tuple[str, str, str], str] = {}
-    failed: list[dict] = []
-    try:
-        for provider_id, service, account in references:
-            try:
-                resolved[(provider_id, service, account)] = _read_keychain_item(
-                    credential_cache, provider_id, service, account
-                )
-            except RuntimeError as exc:
-                failed.append({"provider_id": provider_id, "message": str(exc)})
-    finally:
-        credential_cache.clear()
-    return resolved, failed
-
-
 def custom_cloud_api_key(
     provider: dict, credential_cache: _KeychainCredentialCache | None = None
 ) -> str | None:
