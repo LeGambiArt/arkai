@@ -5,6 +5,10 @@ agent sessions. The GUI is served by a small HTTP server that ships with
 the `arkai` package; it binds to `127.0.0.1` only and is meant for use on
 your own machine.
 
+## Theme
+
+The top bar has a theme toggle (moon = dark, sun = light, computer/monitor = auto) cycling three modes: dark (the default), light, and auto, which follows the operating system's `prefers-color-scheme`. The icon shows the selected mode, not the resolved palette. The choice is remembered per browser in `localStorage`; it is not written to any configuration file and does not affect the agent TUIs running inside the session terminals. Terminals and code-block highlighting in the prompt dialog follow the same theme.
+
 ## Start and stop
 
 ```bash
@@ -47,7 +51,8 @@ network access; there is no bundled offline fallback. If the CDN is
 unreachable the page loads without a working terminal.
 
 The Markdown rendering libraries used by the prompt dialog (markdown-it,
-DOMPurify and highlight.js) are vendored under `arkai/static/vendor/` and
+DOMPurify and highlight.js, including the `github.min.css` (light) and
+`github-dark.min.css` (dark) code themes) are vendored under `arkai/static/vendor/` and
 served with the rest of the GUI, so the prompt output and prompt tabs work
 offline. To update them, replace the files in that directory.
 
