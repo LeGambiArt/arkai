@@ -36,6 +36,15 @@ function isNavCombo(e) {
   return ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)
     && e.ctrlKey && e.altKey && !e.shiftKey && !e.metaKey;
 }
+// The agent TUIs (pi-tui for pi and omp, opencode/opentui) bind Shift+Enter to
+// "insert newline". xterm.js has no Kitty keyboard protocol / modifyOtherKeys
+// support, so it maps keyCode 13 to CR and drops Shift: the TUI sees a submit
+// instead of a newline. Post the modifyOtherKeys sequence straight to the PTY.
+function isShiftEnter(e) {
+  return (e.type === 'keydown' || e.type === 'keypress')
+    && e.key === 'Enter' && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey;
+}
+const SHIFT_ENTER_SEQUENCE = '\x1b[27;2;13~'; // CSI 27;2;13~ = modifyOtherKeys Shift+Enter
 
 // Last pointer position in viewport CSS coordinates, refreshed by pointermove. We do NOT
 // use screenX/screenY here: their multi-monitor coordinate conventions differ across
@@ -1072,6 +1081,14 @@ function setStatus(entry, status) {
   }
 }
 
+// Send raw bytes to a session PTY; shared by onData and the Shift+Enter path.
+function postSessionInput(id, data) {
+  if (!id) return Promise.resolve(false);
+  return fetch(api(`/api/sessions/${id}/input`), { method: 'POST', body: data })
+    .then(() => true)
+    .catch(() => { setConn(false); return false; });
+}
+
 // Build a tile, lay it out and open its xterm without contacting the server.
 // Returns { tile, term, fitAddon, termHost, cols, rows, dispose }. cols/rows
 // are the fitted dimensions; they may be null when the addon cannot measure
@@ -1101,7 +1118,22 @@ function prepareTile(project, agent, name) {
   term.open(termHost);
   // Decline our nav combo before xterm processes/cancels it, so the keydown
   // reaches the window-level listener (xterm would otherwise stopPropagation).
-  term.attachCustomKeyEventHandler((e) => !(e.type === 'keydown' && isNavCombo(e)));
+  // Shift+Enter is also declined here: xterm has no modifyOtherKeys support and
+  // would emit a bare CR (submit). preventDefault() on the keydown suppresses
+  // the keypress that xterm would otherwise turn into a CR; we write the xterm
+  // modifyOtherKeys sequence to the PTY ourselves instead (pi-tui and
+  // opencode/opentui both match it; see isShiftEnter).
+  term.attachCustomKeyEventHandler((e) => {
+    if (isShiftEnter(e)) {
+      e.preventDefault();
+      if (e.type === 'keypress') return false; // no-op: keydown already posted the bytes
+      const sessionId = tile.dataset.sessionId;
+      const entry = sessionId ? sessions.get(sessionId) : null;
+      if (entry && entry.status === 'running') postSessionInput(sessionId, SHIFT_ENTER_SEQUENCE);
+      return false;
+    }
+    return !(e.type === 'keydown' && isNavCombo(e));
+  });
   let cols = null, rows = null;
   try { fitAddon.fit(); cols = term.cols; rows = term.rows; } catch (_) { /* not laid out yet */ }
 
@@ -1148,7 +1180,7 @@ function createTile(session) {
 
   term.onData((data) => {
     if (entry.status !== 'running') return;
-    fetch(api(`/api/sessions/${session.id}/input`), { method: 'POST', body: data }).catch(() => setConn(false));
+    postSessionInput(session.id, data);
   });
 
   const sendResize = () => {
