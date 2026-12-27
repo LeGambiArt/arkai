@@ -100,11 +100,6 @@ dialog input, dialog select {
   border-radius: 6px; font-size: 12px; min-height: 2.2em; white-space: pre-line;
 }
 .config-summary.error { color: var(--error); border-color: var(--error); }
-.credential-status {
-  display: flex; justify-content: space-between; align-items: center; gap: 10px;
-  margin: 6px 0 10px; font-size: 13px;
-}
-.credential-actions { display: flex; gap: 10px; }
 .linklike {
   background: none; border: none; padding: 0; color: var(--accent);
   font-size: 13px; cursor: pointer; text-decoration: underline;
@@ -204,6 +199,7 @@ dialog input, dialog select {
 .control-wrap { display: flex; gap: 8px; align-items: center; }
 .control-wrap > :first-child { flex: 1 1 auto; min-width: 0; }
 .clear-key { font-size: 11px; color: var(--muted); flex: 0 0 auto; }
+.forget-credentials { flex: 0 0 auto; font-size: 11px; }
 .include-toggle label { cursor: pointer; font-size: 11px; color: var(--muted); margin: 0; }
 .include-key { width: auto; }
 .collection-include { display: inline-flex; margin-left: 10px; }

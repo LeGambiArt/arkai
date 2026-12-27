@@ -16,10 +16,6 @@ const configBox = document.getElementById('ns-config');
 const startBtn = document.getElementById('ns-start');
 const cancelBtn = document.getElementById('ns-cancel');
 const browseBtn = document.getElementById('ns-browse');
-const credBox = document.getElementById('ns-credentials');
-const credText = document.getElementById('ns-credentials-text');
-const unlockBtn = document.getElementById('ns-unlock');
-const forgetBtn = document.getElementById('ns-forget');
 const newBtn = document.getElementById('new-session-btn');
 const projectConfigBtn = document.getElementById('ns-project-config');
 const projectConfigNote = document.getElementById('ns-project-config-note');
@@ -418,7 +414,6 @@ function resetDialog() {
   agentSelect.disabled = true;
   configBox.textContent = 'Enter a project path to detect configuration.';
   configBox.classList.remove('error');
-  credBox.hidden = true;
   configOk = false;
   startBtn.disabled = true;
   projectConfigBtn.disabled = true;
@@ -428,7 +423,6 @@ function resetDialog() {
 function showConfigError(msg) {
   configBox.textContent = msg;
   configBox.classList.add('error');
-  credBox.hidden = true;
   agentSelect.innerHTML = '';
   agentSelect.disabled = true;
   configOk = false;
@@ -454,7 +448,6 @@ async function loadConfig() {
       `agent.mode: ${body.agent_mode}\n` +
       `sandbox: ${body.sandbox_enabled ? 'enabled' : 'disabled'}\n` +
       `wtmcp: ${body.wtmcp_enabled ? 'enabled' : 'disabled'}`;
-    renderCredentials(body.cloud_credentials);
     agentSelect.innerHTML = '';
     for (const agent of body.valid_agents) {
       const opt = document.createElement('option');
@@ -474,95 +467,20 @@ async function loadConfig() {
   }
 }
 
-// Shared credential-box behavior for the new-session and new-prompt dialogs:
-// renders the status line from the config summary and wires the
-// unlock/forget buttons. getProject() supplies the project path for unlock
-// (empty string = default working directory); refresh() reloads the dialog's
-// config after a cache change.
-function createCredentialUI({ box, text, unlockBtn, forgetBtn, getProject, refresh }) {
-  function render(cred) {
-    if (!cred) { box.hidden = true; return; }
-    const providers = Array.isArray(cred.providers) ? cred.providers : [];
-    if (providers.length === 0 && !cred.error) { box.hidden = true; return; }
-    box.hidden = false;
-    const keychainProviders = providers.filter((p) => p.source === 'keychain');
-    const cachedKeychain = keychainProviders.filter((p) => p.cached).length;
-    const uncachedKeychain = keychainProviders.length - cachedKeychain;
-    if (cred.cache_enabled === false) {
-      text.textContent = 'Credential caching disabled (server.cache_credentials: false)';
-      unlockBtn.disabled = true;
-      forgetBtn.disabled = true;
+async function forgetCachedCredentials(button) {
+  if (button) button.disabled = true;
+  try {
+    const { res, body } = await fetchJSON('/api/credentials/forget', { method: 'POST' });
+    if (!res.ok) {
+      showToast((body && body.error) || `forget failed (${res.status})`);
       return;
     }
-    if (cred.error) {
-      text.textContent = `Cloud config error: ${cred.error}`;
-      unlockBtn.disabled = true;
-      forgetBtn.disabled = (cred.cached_count || 0) === 0;
-      return;
-    }
-    text.textContent = `Cloud credentials: ${cachedKeychain} of ${keychainProviders.length} providers cached`;
-    unlockBtn.disabled = uncachedKeychain === 0;
-    forgetBtn.disabled = (cred.cached_count || 0) === 0;
+    showToast(`Forgot ${(body && body.cleared) || 0} cached credential(s)`);
+  } catch (err) {
+    showToast(`forget failed: ${err}`);
+  } finally {
+    if (button) button.disabled = false;
   }
-
-  unlockBtn.addEventListener('click', async () => {
-    unlockBtn.disabled = true;
-    const project = getProject();
-    try {
-      const { res, body } = await fetchJSON('/api/credentials/unlock', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(project ? { project } : {}),
-      });
-      if (!res.ok) {
-        showToast((body && body.error) || `unlock failed (${res.status})`);
-        return;
-      }
-      if (body && Array.isArray(body.failed) && body.failed.length > 0) {
-        const first = body.failed[0];
-        showToast(`Unlock failed for ${first.provider_id}: ${first.message}`);
-        return;
-      }
-      const unlocked = (body && body.unlocked) || [];
-      const already = (body && body.already_cached) || [];
-      showToast(`Unlocked: ${unlocked.length ? unlocked.join(', ') : 'none missing'}; already cached: ${already.length ? already.join(', ') : 'none'}`);
-    } catch (err) {
-      showToast(`unlock failed: ${err}`);
-    } finally {
-      refresh();
-    }
-  });
-
-  forgetBtn.addEventListener('click', async () => {
-    forgetBtn.disabled = true;
-    try {
-      const { res, body } = await fetchJSON('/api/credentials/forget', { method: 'POST' });
-      if (!res.ok) {
-        showToast((body && body.error) || `forget failed (${res.status})`);
-        return;
-      }
-      showToast(`Forgot ${(body && body.cleared) || 0} cached credential(s)`);
-    } catch (err) {
-      showToast(`forget failed: ${err}`);
-    } finally {
-      refresh();
-    }
-  });
-
-  return { render };
-}
-
-const sessionCredentials = createCredentialUI({
-  box: credBox,
-  text: credText,
-  unlockBtn,
-  forgetBtn,
-  getProject: () => projectInput.value.trim(),
-  refresh: () => loadConfig(),
-});
-
-function renderCredentials(cred) {
-  sessionCredentials.render(cred);
 }
 
 browseBtn.addEventListener('click', async () => {
@@ -653,10 +571,6 @@ const pdPrompt = document.getElementById('pd-prompt');
 const pdCwd = document.getElementById('pd-cwd');
 const pdBrowse = document.getElementById('pd-browse');
 const pdConfigBox = document.getElementById('pd-config');
-const pdCredBox = document.getElementById('pd-credentials');
-const pdCredText = document.getElementById('pd-credentials-text');
-const pdUnlockBtn = document.getElementById('pd-unlock');
-const pdForgetBtn = document.getElementById('pd-forget');
 const pdDefaultHint = document.getElementById('pd-default-hint');
 const pdFormError = document.getElementById('prompt-form-error');
 const pdCancel = document.getElementById('pd-cancel');
@@ -800,7 +714,6 @@ let promptConfigOk = true; // no CWD: server config is always usable
 function promptConfigError(msg) {
   pdConfigBox.classList.add('error');
   pdConfigBox.textContent = msg;
-  pdCredBox.hidden = true;
   pdAgent.innerHTML = '';
   promptConfigOk = false;
   pdRunBtn.disabled = true;
@@ -845,7 +758,6 @@ async function fetchPromptConfigDefault() {
     pdAgent.appendChild(opt);
     pdConfigBox.classList.remove('error');
     pdConfigBox.textContent = 'Could not load agents — check connection.';
-    pdCredBox.hidden = true;
     pdDefaultHint.textContent = 'unavailable';
     // Fallback agent is still usable: the server validates agent on submit.
     promptConfigOk = true;
@@ -875,7 +787,6 @@ function applyPromptConfig(body, projectScoped) {
   } else {
     pdConfigBox.textContent = 'No CWD — using the default configuration.';
   }
-  promptCredentials.render(body.cloud_credentials);
   promptConfigOk = true;
   pdRunBtn.disabled = false;
 }
@@ -884,15 +795,6 @@ function resetPromptDefaults() {
   pdConfigBox.classList.remove('error');
   return fetchPromptConfigDefault();
 }
-
-const promptCredentials = createCredentialUI({
-  box: pdCredBox,
-  text: pdCredText,
-  unlockBtn: pdUnlockBtn,
-  forgetBtn: pdForgetBtn,
-  getProject: () => pdCwd.value.trim(),
-  refresh: () => (pdCwd.value.trim() ? fetchPromptConfig() : fetchPromptConfigDefault()),
-});
 
 newPromptBtn.addEventListener('click', () => {
   resetPromptForm();
@@ -1368,6 +1270,7 @@ function autoCheckIncludeFromEvent(ev) {
   const target = ev.target;
   if (!(target instanceof Element)) return;
   if (target.closest('.clear-key')) return;
+  if (target.closest('.forget-credentials')) return;
   if (target.closest('.include-toggle') || target.classList.contains('include-key')) return;
   const fieldRow = target.closest('.field-row');
   if (fieldRow) {
@@ -1851,6 +1754,16 @@ function renderScalarField(field, parent) {
     else activateTab(settingsTabs.querySelector('.settings-tab')?.dataset.tab || 'Server');
   });
   controlWrap.append(clear);
+  if (field.key === 'server.cache_credentials') {
+    const forget = document.createElement('button');
+    forget.type = 'button';
+    forget.className = 'linklike forget-credentials';
+    forget.textContent = 'Forget credentials';
+    forget.title = 'Drop every keychain credential cached by this server process (nothing is deleted from the keychain)';
+    forget.addEventListener('click', () => forgetCachedCredentials(forget));
+    controlWrap.append(forget);
+    hint.textContent = 'Cached keys live in memory for this server process only';
+  }
   if (field.widget === 'text' && field.kind === 'url') hint.textContent = 'https endpoint; credentials, query and fragment are rejected';
   if (field.key === 'server.token') hint.textContent = 'letters, digits and . _ ~ - only; empty clears the pinned token';
   parent.append(row);

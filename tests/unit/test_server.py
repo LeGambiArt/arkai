@@ -398,7 +398,7 @@ def test_session_credential_bindings_normalization_errors_raise_runtime_error(
         server._session_credential_bindings(str(tmp_path))
 
 
-def test_config_summary_adds_cloud_credentials_without_secrets(tmp_path, monkeypatch):
+def test_config_summary_omits_cloud_credentials(tmp_path, monkeypatch):
     project = tmp_path / "proj"
     project.mkdir()
     (project / ".arkai.yaml").write_text(
@@ -421,13 +421,7 @@ def test_config_summary_adds_cloud_credentials_without_secrets(tmp_path, monkeyp
 
     summary = server.config_summary(str(project))
 
-    assert "cloud_credentials" in summary
-    cloud_credentials = summary["cloud_credentials"]
-    assert cloud_credentials["cache_enabled"] is True
-    assert cloud_credentials["providers"] == [
-        {"provider_id": "gw", "source": "environment", "cached": False}
-    ]
-    assert "key" not in cloud_credentials["providers"][0]
+    assert "cloud_credentials" not in summary
 
 
 def test_prompt_config_summary_uses_project_agent(tmp_path, monkeypatch):
@@ -443,7 +437,7 @@ def test_prompt_config_summary_uses_project_agent(tmp_path, monkeypatch):
     assert summary["default_agent"] == "codex"
     assert summary["project"] == str(project.resolve())
     assert summary["has_project_config"] is True
-    assert summary["cloud_credentials"]["cache_enabled"] is True
+    assert "cloud_credentials" not in summary
     assert "api_key" not in summary
 
 
