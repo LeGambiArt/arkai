@@ -1416,7 +1416,6 @@ def step_run_opencode_without_managed_install(context):
             patch.object(agent_session, "get_sessions_dir", lambda: sessions_dir),
             patch.object(agent_opencode, "get_core_dir", lambda: managed_core_dir),
             patch.object(agent_opencode, "_get_config_dir", lambda: config_dir),
-            patch.object(agent_opencode, "_prepare_tui_config", return_value=None),
             patch.object(agent_opencode, "run_launch_spec", side_effect=fake_run_launch_spec),
             patch.object(
                 agent_opencode.utils.shutil,
@@ -1511,7 +1510,6 @@ def step_run_opencode_against_empty_db(context):
             patch.object(sys.stdin, "isatty", return_value=True),
             patch.object(agent_session, "get_sessions_dir", lambda: sessions_dir),
             patch.object(agent_opencode, "_get_config_dir", lambda: config_dir),
-            patch.object(agent_opencode, "_prepare_tui_config", return_value=None),
             patch.object(agent_opencode, "run_launch_spec", side_effect=fake_run_launch_spec),
             patch.object(agent, "_agent_context", side_effect=fake_agent_context),
         ):

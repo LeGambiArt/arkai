@@ -704,6 +704,12 @@ def _start_wtmcp_server(cfg: dict) -> tuple[int | None, bool]:
     return wtmcp_port, wtmcp_started
 
 
+def _gui_theme() -> str | None:
+    """Return the resolved GUI theme passed via ARKAI_THEME, or None."""
+    theme = os.environ.get("ARKAI_THEME")
+    return theme if theme in ("light", "dark") else None
+
+
 def _sandbox_env_binary() -> str:
     """Resolve env(1) to an absolute path for sandboxed commands.
 
@@ -844,6 +850,9 @@ def _build_sandbox_cmd(
     colorterm = os.environ.get("COLORTERM")
     if colorterm:
         cmd += ["--env", f"COLORTERM={colorterm}"]
+    colorfgbg = os.environ.get("COLORFGBG")
+    if colorfgbg:
+        cmd += ["--env", f"COLORFGBG={colorfgbg}"]
 
     for env_key, env_val in environment.items():
         cmd += ["--env", f"{env_key}={env_val}"]

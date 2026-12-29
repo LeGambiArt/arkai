@@ -7,7 +7,9 @@ your own machine.
 
 ## Theme
 
-The top bar has a theme toggle (moon = dark, sun = light, computer/monitor = auto) cycling three modes: dark (the default), light, and auto, which follows the operating system's `prefers-color-scheme`. The icon shows the selected mode, not the resolved palette. The choice is remembered per browser in `localStorage`; it is not written to any configuration file and does not affect the agent TUIs running inside the session terminals. Terminals and code-block highlighting in the prompt dialog follow the same theme.
+The top bar has a theme toggle (moon = dark, sun = light, computer/monitor = auto) cycling three modes: dark (the default), light, and auto, which follows the operating system's `prefers-color-scheme`. The icon shows the selected mode, not the resolved palette. The choice is remembered per browser in `localStorage`; it is not written to any configuration file. Terminals and code-block highlighting in the prompt dialog follow the same theme.
+
+Sessions created from the GUI launch agents that follow the resolved GUI theme at startup. Running sessions are not re-themed when you toggle the top-bar button; create a new session to get the new appearance. At session creation the GUI sends the resolved (`light` or `dark`, never `auto`) theme to the server, which passes `ARKAI_THEME=light|dark` and `COLORFGBG` in the session environment (`ARKAI_GUI=1` already marks GUI-launched sessions). Per agent, on startup: pi launches with `--use-theme system`; opencode launches with inline CLI config `theme.mode=system` (merged over your `cli.json`); omp auto-follows the terminal background (OSC 11 / `COLORFGBG`). Setting `agent.theme` in the configuration overrides this for pi and opencode. `arkai agent start` in a plain terminal is unchanged.
 
 ## Start and stop
 

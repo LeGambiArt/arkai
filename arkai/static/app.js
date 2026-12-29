@@ -779,7 +779,7 @@ form.addEventListener('submit', async (ev) => {
   // fitted size instead of a server-side default it has to correct later.
   const prepared = prepareTile(project, agent, name);
   try {
-    const payload = { project, agent, name };
+    const payload = { project, agent, name, theme: resolveTheme(getThemeMode()) };
     if (volumes.length) payload.volumes = volumes;
     if (resetInput.checked && !name) payload.reset_session = true;
     if (prepared.cols !== null && prepared.rows !== null) {

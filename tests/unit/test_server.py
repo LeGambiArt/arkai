@@ -1,11 +1,40 @@
 """Unit tests for the arkai GUI browser session server (arkai/server.py)."""
 
+import json
 import os
 
 import pytest
 
 import arkai.server as server
 import arkai.utils as utils
+
+
+def test_session_child_env_light():
+    env = server._session_child_env({}, None, "light")
+    assert env["ARKAI_GUI"] == "1"
+    assert env["TERM"] == "xterm-256color"
+    assert env["ARKAI_THEME"] == "light"
+    assert env["COLORFGBG"] == "0;15"
+
+
+def test_session_child_env_dark():
+    env = server._session_child_env({}, None, "dark")
+    assert env["ARKAI_THEME"] == "dark"
+    assert env["COLORFGBG"] == "15;0"
+
+
+def test_session_child_env_omits_theme_keys_when_unset():
+    env = server._session_child_env({}, None)
+    assert "ARKAI_THEME" not in env
+    assert "COLORFGBG" not in env
+    assert env["ARKAI_GUI"] == "1"
+
+
+def test_session_child_env_merges_credentials_and_base_env():
+    env = server._session_child_env({"BASE": "base", "TERM": "screen"}, {"CRED": "secret"}, "dark")
+    assert env["BASE"] == "base"
+    assert env["CRED"] == "secret"
+    assert env["TERM"] == "xterm-256color"
 
 
 def test_config_summary_uses_project_agent(tmp_path, monkeypatch):
@@ -50,6 +79,105 @@ def test_session_manager_rejects_partial_winsize(tmp_path):
         mgr.create_session(project=str(tmp_path), agent="opencode", name="", cols=80)
     with pytest.raises(ValueError, match="cols and rows"):
         mgr.create_session(project=str(tmp_path), agent="opencode", name="", rows=24)
+
+
+def _make_create_handler(body: bytes):
+    handler = server.Handler.__new__(server.Handler)
+    responses = []
+    handler._json = lambda code, payload: responses.append((code, payload))
+    handler._read_body = lambda limit=16 * 1024 * 1024: body
+    return handler, responses
+
+
+def test_handle_create_rejects_invalid_theme():
+    handler, responses = _make_create_handler(
+        json.dumps({"project": "/tmp", "agent": "opencode", "theme": "banana"}).encode()
+    )
+
+    handler._handle_create()
+
+    assert responses == [(400, {"error": "theme must be 'light' or 'dark'"})]
+
+
+def test_handle_create_rejects_non_string_theme():
+    handler, responses = _make_create_handler(
+        json.dumps({"project": "/tmp", "agent": "opencode", "theme": 1}).encode()
+    )
+
+    handler._handle_create()
+
+    assert responses == [(400, {"error": "theme must be 'light' or 'dark'"})]
+
+
+def test_handle_create_passes_theme_to_manager(tmp_path, monkeypatch):
+    captured = {}
+
+    class FakeSession:
+        def to_dict(self):
+            return {"id": "fake"}
+
+    def fake_create_session(project, agent, name="", **kw):
+        captured.update(kw)
+        captured["project"] = project
+        captured["agent"] = agent
+        captured["name"] = name
+        return FakeSession()
+
+    monkeypatch.setattr(server.MANAGER, "create_session", fake_create_session)
+    handler, responses = _make_create_handler(
+        json.dumps({"project": "/tmp", "agent": "opencode", "theme": "light"}).encode()
+    )
+
+    handler._handle_create()
+
+    assert captured["theme"] == "light"
+    assert responses == [(201, {"id": "fake"})]
+
+
+def test_create_session_child_receives_theme_env(tmp_path, monkeypatch):
+    """The forkpty child env carries ARKAI_THEME/COLORFGBG from the theme arg."""
+    captured = {}
+
+    class _ChildDone(BaseException):
+        pass
+
+    monkeypatch.setattr(server.os, "forkpty", lambda: (0, 98))  # child branch
+    monkeypatch.setattr(server.os, "chdir", lambda resolved: None)
+    monkeypatch.setattr(server, "set_winsize", lambda fd, cols, rows: None)
+    monkeypatch.setattr(
+        server.os, "execvpe", lambda file, args, env: (_ for _ in ()).throw(_ChildDone())
+    )
+    monkeypatch.setattr(server, "_session_credential_bindings", lambda project: {})
+
+    def fake_exit(code):
+        raise SystemExit(code)
+
+    monkeypatch.setattr(server.os, "_exit", fake_exit)
+    spy_holder = {}
+    real_child_env = server._session_child_env
+
+    def spy(base_env, credential_env, theme=None):
+        env = real_child_env(base_env, credential_env, theme)
+        spy_holder["env"] = env
+        captured["theme"] = theme
+        return env
+
+    monkeypatch.setattr(server, "_session_child_env", spy)
+
+    mgr = server.SessionManager()
+    with pytest.raises(SystemExit):
+        mgr.create_session(project=str(tmp_path), agent="opencode", name="", theme="light")
+
+    assert captured["theme"] == "light"
+    assert spy_holder["env"]["ARKAI_THEME"] == "light"
+    assert spy_holder["env"]["COLORFGBG"] == "0;15"
+    assert spy_holder["env"]["ARKAI_GUI"] == "1"
+
+
+def test_session_manager_rejects_invalid_theme(tmp_path):
+    mgr = server.SessionManager()
+    with pytest.raises(ValueError, match="theme must be"):
+        mgr.create_session(project=str(tmp_path), agent="opencode", name="", theme="banana")
 
 
 def test_session_manager_rejects_out_of_range_winsize(tmp_path):

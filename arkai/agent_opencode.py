@@ -3,14 +3,13 @@
 import json
 import os
 import platform
-import shutil
 import sqlite3
 import tempfile
 from pathlib import Path
 
 from arkai import cloud_auth, config, utils
 from arkai import cloud_provider as cloud_config_utils
-from arkai.agent import AgentLaunchSpec, run_launch_spec
+from arkai.agent import AgentLaunchSpec, _gui_theme, run_launch_spec
 
 OPENCODE_INSTALLER_URL = "https://opencode.ai/v2/install"
 OPENCODE_INSTALL_DIR = ".local/state/arkai/opencode"
@@ -26,35 +25,18 @@ def get_core_dir() -> Path:
     return get_install_dir() / ".opencode" / "bin"
 
 
-def _prepare_tui_config(config_dir: str, theme: str | None) -> str | None:
-    """Copy the global OpenCode TUI config and apply an optional theme override."""
-    xdg_config_home = os.environ.get("XDG_CONFIG_HOME")
-    global_config_home = Path(xdg_config_home) if xdg_config_home else Path.home() / ".config"
-    global_tui = global_config_home / "opencode" / "tui.json"
-    tui_path = Path(config_dir) / "tui.json"
-
-    if global_tui.exists():
-        tui_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(global_tui, tui_path)
-    elif theme is not None:
-        tui_path.parent.mkdir(parents=True, exist_ok=True)
-        tui_path.write_text(
-            json.dumps({"$schema": "https://opencode.ai/tui.json", "theme": theme}, indent=2)
-        )
-    else:
-        return None
-
+def _cli_config_content(theme: str | None, gui_theme: str | None) -> str | None:
+    """Inline opencode cli.json content for launch-time overrides, or None."""
+    inline_theme: dict[str, str] = {}
     if theme is not None:
-        try:
-            tui_config = json.loads(tui_path.read_text())
-        except (OSError, json.JSONDecodeError) as error:
-            raise RuntimeError(f"Invalid opencode TUI configuration: {tui_path}") from error
-        if not isinstance(tui_config, dict):
-            raise RuntimeError(f"Invalid opencode TUI configuration: {tui_path}")
-        tui_config["theme"] = theme
-        tui_path.write_text(json.dumps(tui_config, indent=2))
-
-    return str(tui_path)
+        inline_theme["name"] = theme
+    if gui_theme is not None:
+        # `system`: follow the terminal appearance (xterm reports the resolved
+        # GUI background via OSC 11). Merged over the user's global cli.json.
+        inline_theme["mode"] = "system"
+    if not inline_theme:
+        return None
+    return json.dumps({"theme": inline_theme})
 
 
 def _get_config_dir() -> Path:
@@ -278,14 +260,8 @@ def build_launch_spec(
         config_file.unlink(missing_ok=True)
         raise
 
-    try:
-        tui_file = _prepare_tui_config(str(config_dir), config.get_config_value(cfg, "agent.theme"))
-    except Exception:
-        config_file.unlink(missing_ok=True)
-        raise
+    content = _cli_config_content(config.get_config_value(cfg, "agent.theme"), _gui_theme())
     cleanup_paths = [config_file]
-    if tui_file is not None:
-        cleanup_paths.append(Path(tui_file))
 
     environment = os.environ.copy()
     sandbox_environment = dict(cli_environment or {})
@@ -348,15 +324,15 @@ def build_launch_spec(
         # authoritative per-run config, so do not load repository-controlled
         # config/plugins from outside the mounted project.
         env_args.append("OPENCODE_DISABLE_PROJECT_CONFIG=true")
-        if tui_file is not None:
-            env_args.append(f"OPENCODE_TUI_CONFIG={tui_file}")
+        if content is not None:
+            env_args.append(f"OPENCODE_CLI_CONFIG_CONTENT={content}")
         command = sandbox_prefix + env_args + [agent_path]
     else:
         environment["OPENCODE_CONFIG"] = str(config_file)
         if session_data_home is not None:
             environment["XDG_DATA_HOME"] = str(session_data_home)
-        if tui_file is not None:
-            environment["OPENCODE_TUI_CONFIG"] = tui_file
+        if content is not None:
+            environment["OPENCODE_CLI_CONFIG_CONTENT"] = content
         command = [agent_path]
 
     if prompt is not None:
