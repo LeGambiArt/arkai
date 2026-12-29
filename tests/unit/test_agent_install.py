@@ -384,6 +384,7 @@ def test_pi_allows_project_mcp_servers_when_wtmcp_is_running(
 
 def test_pi_passes_configured_theme_to_cli(tmp_path: Path, monkeypatch) -> None:
     """Pi receives the configured theme through its theme CLI option."""
+    monkeypatch.delenv("ARKAI_THEME", raising=False)
     agent_dir = tmp_path / "pi-agent"
     monkeypatch.setattr(agent_pi, "get_agent_dir", lambda: agent_dir)
     cfg = {"agent": {"theme": "dracula"}, "inference": {"model": "test.gguf"}}
@@ -399,6 +400,60 @@ def test_pi_passes_configured_theme_to_cli(tmp_path: Path, monkeypatch) -> None:
         "--use-theme",
         "dracula",
     ]
+
+
+def test_pi_gui_theme_launches_with_system_theme(tmp_path: Path, monkeypatch) -> None:
+    """A GUI-launched pi session without agent.theme follows the terminal palette."""
+    monkeypatch.setenv("ARKAI_THEME", "light")
+    agent_dir = tmp_path / "pi-agent"
+    monkeypatch.setattr(agent_pi, "get_agent_dir", lambda: agent_dir)
+    cfg = {"inference": {"model": "test.gguf"}}
+
+    with patch.object(agent.subprocess, "Popen") as popen:
+        agent_pi.start("/bin/pi", cfg, None, False, None)
+
+    command = popen.call_args.args[0]
+    assert command == [
+        "/bin/pi",
+        "--model",
+        "local-llm/test",
+        "--use-theme",
+        "system",
+    ]
+
+
+def test_pi_gui_theme_does_not_override_configured_theme(tmp_path: Path, monkeypatch) -> None:
+    """agent.theme wins over the GUI-provided ARKAI_THEME."""
+    monkeypatch.setenv("ARKAI_THEME", "light")
+    agent_dir = tmp_path / "pi-agent"
+    monkeypatch.setattr(agent_pi, "get_agent_dir", lambda: agent_dir)
+    cfg = {"agent": {"theme": "dracula"}, "inference": {"model": "test.gguf"}}
+
+    with patch.object(agent.subprocess, "Popen") as popen:
+        agent_pi.start("/bin/pi", cfg, None, False, None)
+
+    command = popen.call_args.args[0]
+    assert command == [
+        "/bin/pi",
+        "--model",
+        "local-llm/test",
+        "--use-theme",
+        "dracula",
+    ]
+
+
+def test_pi_without_gui_theme_omits_use_theme(tmp_path: Path, monkeypatch) -> None:
+    """Pi leaves the theme to its own default outside GUI-launched sessions."""
+    monkeypatch.delenv("ARKAI_THEME", raising=False)
+    agent_dir = tmp_path / "pi-agent"
+    monkeypatch.setattr(agent_pi, "get_agent_dir", lambda: agent_dir)
+    cfg = {"inference": {"model": "test.gguf"}}
+
+    with patch.object(agent.subprocess, "Popen") as popen:
+        agent_pi.start("/bin/pi", cfg, None, False, None)
+
+    command = popen.call_args.args[0]
+    assert "--use-theme" not in command
 
 
 @pytest.mark.parametrize(

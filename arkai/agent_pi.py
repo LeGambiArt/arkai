@@ -14,7 +14,7 @@ import requests
 
 from arkai import cloud_auth, config, tools, utils
 from arkai import cloud_provider as cloud_config_utils
-from arkai.agent import AgentLaunchSpec, run_launch_spec
+from arkai.agent import AgentLaunchSpec, _gui_theme, run_launch_spec
 
 PI_CORE_PACKAGE = "@earendil-works/pi-coding-agent"
 PI_PACKAGES = ("pi-mcp-adapter", "pi-web-access", "pi-subagents")
@@ -803,6 +803,10 @@ def build_launch_spec(
     theme = config.get_config_value(cfg, "agent.theme")
     if theme is not None:
         agent_args.extend(["--use-theme", theme])
+    elif _gui_theme() is not None:
+        # GUI-launched session in an xterm whose palette matches the resolved GUI
+        # theme; pi's `system` theme derives colors from the terminal palette.
+        agent_args.extend(["--use-theme", "system"])
     if session_dir:
         native_session_dir = Path(session_dir) / "pi-sessions"
         native_session_dir.mkdir(parents=True, exist_ok=True, mode=0o700)

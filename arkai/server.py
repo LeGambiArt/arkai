@@ -31,6 +31,7 @@ import time
 import urllib.parse
 import uuid
 import webbrowser
+from collections.abc import Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -166,6 +167,23 @@ def _session_credential_bindings(project_dir):
     return _CREDENTIAL_CACHE.ensure_bindings(custom)
 
 
+def _session_child_env(
+    base_env: Mapping[str, str],
+    credential_env: dict | None,
+    theme: str | None = None,
+) -> dict:
+    env = dict(base_env)
+    env.update(credential_env or {})
+    env["TERM"] = "xterm-256color"
+    env["ARKAI_GUI"] = "1"
+    if theme:
+        env["ARKAI_THEME"] = theme
+        # COLORFGBG format is "fg;bg" ANSI indices: "15;0" white-on-black (dark),
+        # "0;15" black-on-white (light). Consumed by agent background detectors.
+        env["COLORFGBG"] = "15;0" if theme == "dark" else "0;15"
+    return env
+
+
 class SessionManager:
     def __init__(self):
         self.sessions = {}
@@ -188,6 +206,7 @@ class SessionManager:
         rows: int | None = None,
         reset_session: bool = False,
         volumes: list | None = None,
+        theme: str | None = None,
     ):
         resolved = _validate_project(project)
         if agent not in arkai_config.VALID_AGENTS:
@@ -197,6 +216,8 @@ class SessionManager:
         if reset_session and name:
             raise ValueError("reset_session cannot be combined with a session name")
         volumes = utils.clean_volumes(volumes)
+        if theme is not None and theme not in ("light", "dark"):
+            raise ValueError("theme must be 'light' or 'dark'")
         if cols is None and rows is None:
             winsize = (120, 30)
         else:
@@ -215,10 +236,7 @@ class SessionManager:
         if pid == 0:
             try:
                 os.chdir(resolved)
-                env = dict(os.environ)
-                env.update(credential_env)
-                env["TERM"] = "xterm-256color"
-                env["ARKAI_GUI"] = "1"
+                env = _session_child_env(os.environ, credential_env, theme)
                 # Set the winsize in the child before exec: the agent reads it
                 # at startup, before any parent-side resize can arrive.
                 parent_cols, parent_rows = winsize
@@ -705,6 +723,9 @@ class Handler(BaseHTTPRequestHandler):
         reset_session = payload.get("reset_session", False)
         if not isinstance(reset_session, bool):
             return self._json(400, {"error": "reset_session must be a boolean"})
+        theme = payload.get("theme")
+        if theme is not None and (not isinstance(theme, str) or theme not in ("light", "dark")):
+            return self._json(400, {"error": "theme must be 'light' or 'dark'"})
         volumes = payload.get("volumes")
         if volumes is not None and not isinstance(volumes, list):
             return self._json(400, {"error": "volumes must be a list of strings"})
@@ -725,6 +746,7 @@ class Handler(BaseHTTPRequestHandler):
                 rows=rows,
                 reset_session=reset_session,
                 volumes=volumes,
+                theme=theme,
             )
         except (RuntimeError, ValueError) as exc:
             return self._json(400, {"error": str(exc)})

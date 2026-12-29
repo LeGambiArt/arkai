@@ -2530,6 +2530,39 @@ def test_sandbox_mounts_read_write_paths_without_rw_suffix(tmp_path: Path, monke
     assert "--allow-network-listeners" in command
 
 
+def test_sandbox_forwards_colorfgbg(tmp_path: Path, monkeypatch) -> None:
+    """COLORFGBG reaches the sandboxed agent so background detectors see it."""
+    monkeypatch.setattr(agent.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(agent.utils, "resolve_binary", lambda _: "/arapuca")
+    monkeypatch.setenv("COLORFGBG", "0;15")
+
+    command = agent._build_sandbox_cmd(
+        {"inference": {"port": 8123}, "sandbox": {}},
+        str(tmp_path),
+        None,
+        None,
+    )
+
+    env_index = command.index("COLORFGBG=0;15")
+    assert command[env_index - 1] == "--env"
+
+
+def test_sandbox_omits_colorfgbg_when_unset(tmp_path: Path, monkeypatch) -> None:
+    """COLORFGBG is not forwarded when the GUI did not set it."""
+    monkeypatch.setattr(agent.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(agent.utils, "resolve_binary", lambda _: "/arapuca")
+    monkeypatch.delenv("COLORFGBG", raising=False)
+
+    command = agent._build_sandbox_cmd(
+        {"inference": {"port": 8123}, "sandbox": {}},
+        str(tmp_path),
+        None,
+        None,
+    )
+
+    assert not any(arg.startswith("COLORFGBG=") for arg in command)
+
+
 def test_sandbox_expands_home_prefixes_in_volumes_and_environment(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -2604,7 +2637,6 @@ def test_opencode_session_uses_persistent_data_home_and_continues(
         return config_dir
 
     monkeypatch.setattr(agent_opencode, "_get_config_dir", get_config_dir)
-    monkeypatch.setattr(agent_opencode, "_prepare_tui_config", lambda *_: None)
 
     spec = agent_opencode.build_launch_spec(
         "/agent",
@@ -2640,7 +2672,6 @@ def test_opencode_withholds_continue_without_stored_native_state(
         return config_dir
 
     monkeypatch.setattr(agent_opencode, "_get_config_dir", get_config_dir)
-    monkeypatch.setattr(agent_opencode, "_prepare_tui_config", lambda *_: None)
 
     spec = agent_opencode.build_launch_spec(
         "/agent",
@@ -2669,7 +2700,6 @@ def test_opencode_withholds_continue_when_database_has_no_resumable_sessions(
         return config_dir
 
     monkeypatch.setattr(agent_opencode, "_get_config_dir", get_config_dir)
-    monkeypatch.setattr(agent_opencode, "_prepare_tui_config", lambda *_: None)
 
     cases = [
         ("empty", []),

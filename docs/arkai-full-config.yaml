@@ -12,7 +12,8 @@ agent:
   # mode: local # Default: local inference; set to cloud to use agent.cloud.default.
   # path: null # Default: use the selected agent's executable name from PATH.
   # mcp: true # Default: start wtmcp for agent launches.
-  # theme: null # Default: no theme override; used by OpenCode and Pi.
+  # theme: null # Default: no theme override; sets the theme name for Pi (--use-theme) and OpenCode (inline cli.json theme.name).
+  # GUI-launched sessions default pi, opencode, and omp to the terminal/system appearance of the resolved GUI theme (startup only; create a new session after toggling the GUI theme).
   # omp:
   #   text_checking: true # Default: enable OMP spelling.typoDetection and spelling.autocomplete; set false to disable both.
   # cloud: # Cloud-specific settings.
