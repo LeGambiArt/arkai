@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <g stroke-linejoin="round" stroke-linecap="round">
+    <polygon points="33.16,42.89 27.16,42.89 26.23,47.70 15.56,47.70 23.76,12.90 36.99,12.90 45.24,47.70 34.09,47.70" fill="#000" stroke="#000" stroke-width="1.0" stroke-linejoin="round" />
+    <polygon points="28.33,34.62 31.87,34.62 30.26,23.33 30.06,23.33" fill="#000" stroke="#000" stroke-width="1.0" stroke-linejoin="round" />
+    <polygon points="30.16,45.09 24.16,45.09 27.16,42.89 33.16,42.89" fill="#000" stroke="#000" stroke-width="0.30" stroke-linejoin="round" />
+    <polygon points="24.16,45.09 23.23,49.90 26.23,47.70 27.16,42.89" fill="#000" stroke="#000" stroke-width="0.30" stroke-linejoin="round" />
+    <polygon points="23.23,49.90 12.56,49.90 15.56,47.70 26.23,47.70" fill="#000" stroke="#000" stroke-width="0.30" stroke-linejoin="round" />
+    <polygon points="12.56,49.90 20.76,15.10 23.76,12.90 15.56,47.70" fill="#000" stroke="#000" stroke-width="0.30" stroke-linejoin="round" />
+    <polygon points="20.76,15.10 33.99,15.10 36.99,12.90 23.76,12.90" fill="#000" stroke="#000" stroke-width="0.30" stroke-linejoin="round" />
+    <polygon points="33.99,15.10 42.24,49.90 45.24,47.70 36.99,12.90" fill="#000" stroke="#000" stroke-width="0.30" stroke-linejoin="round" />
+    <polygon points="42.24,49.90 31.09,49.90 34.09,47.70 45.24,47.70" fill="#000" stroke="#000" stroke-width="0.30" stroke-linejoin="round" />
+    <polygon points="31.09,49.90 30.16,45.09 33.16,42.89 34.09,47.70" fill="#000" stroke="#000" stroke-width="0.30" stroke-linejoin="round" />
+    <polygon points="25.33,36.82 28.87,36.82 31.87,34.62 28.33,34.62" fill="#000" stroke="#000" stroke-width="0.30" stroke-linejoin="round" />
+    <polygon points="28.87,36.82 27.26,25.53 30.26,23.33 31.87,34.62" fill="#000" stroke="#000" stroke-width="0.30" stroke-linejoin="round" />
+    <polygon points="27.26,25.53 27.06,25.53 30.06,23.33 30.26,23.33" fill="#000" stroke="#000" stroke-width="0.30" stroke-linejoin="round" />
+    <polygon points="27.06,25.53 25.33,36.82 28.33,34.62 30.06,23.33" fill="#000" stroke="#000" stroke-width="0.30" stroke-linejoin="round" />
+    <path d="M30.16 45.09 L24.16 45.09 L23.23 49.90 L12.56 49.90 L20.76 15.10 L33.99 15.10 L42.24 49.90 L31.09 49.90Z M25.33 36.82 L28.87 36.82 L27.26 25.53 L27.06 25.53Z" fill="#000" fill-rule="evenodd" stroke="#000" stroke-width="1.2" />
+    <path d="M30.16 45.09 L24.16 45.09 L23.23 49.90 L12.56 49.90 L20.76 15.10 L33.99 15.10 L42.24 49.90 L31.09 49.90Z M25.33 36.82 L28.87 36.82 L27.26 25.53 L27.06 25.53Z" fill="#000" fill-rule="evenodd" stroke="none" />
+  </g>
+  <g stroke-linejoin="round" stroke-linecap="round">
+    <polygon points="47.46,25.23 54.44,25.23 54.44,47.70 47.46,47.70" fill="#000" stroke="#000" stroke-width="1.0" stroke-linejoin="round" />
+    <polygon points="44.46,27.43 51.44,27.43 54.44,25.23 47.46,25.23" fill="#000" stroke="#000" stroke-width="0.30" stroke-linejoin="round" />
+    <polygon points="51.44,27.43 51.44,49.90 54.44,47.70 54.44,25.23" fill="#000" stroke="#000" stroke-width="0.30" stroke-linejoin="round" />
+    <polygon points="51.44,49.90 44.46,49.90 47.46,47.70 54.44,47.70" fill="#000" stroke="#000" stroke-width="0.30" stroke-linejoin="round" />
+    <polygon points="44.46,49.90 44.46,27.43 47.46,25.23 47.46,47.70" fill="#000" stroke="#000" stroke-width="0.30" stroke-linejoin="round" />
+    <path d="M44.46 27.43 L51.44 27.43 L51.44 49.90 L44.46 49.90Z" fill="#000" fill-rule="evenodd" stroke="#000" stroke-width="1.1" />
+    <path d="M44.46 27.43 L51.44 27.43 L51.44 49.90 L44.46 49.90Z" fill="#000" fill-rule="evenodd" stroke="none" />
+  </g>
+  <g transform="translate(29.35 14.99) scale(0.4)" stroke="#000" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M58.6 21.8 L64.2 5.4 L50.4 13.0 L47.6 21.4 Z" fill="#000" stroke-width="1.8" />
+    <path d="M54.0 12.2 L60.4 8.2 L57.2 18.8 Z" fill="#000" stroke="none" />
+    <ellipse cx="49.5" cy="15.0" rx="9.6" ry="8.3" fill="#000" stroke-width="1.8" />
+    <ellipse cx="46.4" cy="12.3" rx="3.9" ry="2.8" fill="#000" stroke="none" />
+    <ellipse cx="40.3" cy="6.5" rx="7.2" ry="6.7" fill="#000" stroke-width="1.8" />
+    <ellipse cx="37.7" cy="4.4" rx="3.2" ry="2.2" fill="#000" stroke="none" />
+    <path d="M34.3 5.3 L24.8 9.1 L34.6 12.3 Z" fill="#000" stroke-width="1.5" />
+    <circle cx="41.0" cy="5.9" r="1.7" fill="#000" stroke="none" />
+    <circle cx="40.3" cy="5.1" r="0.6" fill="#000" stroke="none" />
+    <path d="M45.2 22.1 L44.9 29.4 M53.8 21.8 L54.1 29.1" stroke="#000" stroke-width="1.8" fill="none" />
+  </g>
+</svg>
