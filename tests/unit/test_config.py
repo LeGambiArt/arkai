@@ -47,6 +47,19 @@ class TestConfigLoading:
         assert cfg["agent"]["cloud"]["default"] is None
         assert cfg["agent"]["omp"]["text_checking"] is True
 
+    def test_load_config_without_project_ignores_project_file(self, tmp_path, monkeypatch):
+        config_dir = tmp_path / "arkai"
+        config_dir.mkdir()
+        user_config = config_dir / "arkai.yaml"
+        user_config.write_text("agent:\n  name: opencode\n")
+        (tmp_path / ".arkai.yaml").write_text("agent:\n  name: crush\n")
+
+        monkeypatch.setattr(utils, "get_config_home", lambda: str(config_dir))
+        monkeypatch.chdir(tmp_path)
+
+        cfg = config.load_config(None)
+        assert cfg["agent"]["name"] == "opencode"
+
 
 class TestConfigValidation:
     def test_validate_cloud_default_setting(self):

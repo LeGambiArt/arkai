@@ -408,3 +408,30 @@ def step_session_start_rejected(context, message):
 @then("the launched agent command is not set")  # ty: ignore[call-non-callable]
 def step_launched_command_not_set(context):
     assert context.launched_command is None
+
+
+@when("I request the effective session configuration without a project")  # ty: ignore[call-non-callable]
+def step_session_config_no_project(context):
+    """Mirror /api/config without a project parameter.
+
+    The new-session dialog calls this before a project path is entered to
+    populate the agent dropdown; the server reports the user configuration
+    plus defaults (project_dir is ignored, not the server's cwd).
+    """
+    with patch.object(
+        server_module.arkai_config,
+        "load_config",
+        side_effect=lambda project_dir=".": (
+            context.config_data if context.config_data is not None else {}
+        ),
+    ) as mocked:
+        context.session_config = server_module.config_summary(None)
+        context.session_config_project_dir = mocked.call_args.kwargs["project_dir"]
+
+
+@then("the effective session configuration reports the user configuration")  # ty: ignore[call-non-callable]
+def step_session_config_reports_user_config(context):
+    assert context.session_config_project_dir is None
+    assert context.session_config["project"] is None
+    assert context.session_config["default_agent"] == "opencode"
+    assert "opencode" in context.session_config["valid_agents"]

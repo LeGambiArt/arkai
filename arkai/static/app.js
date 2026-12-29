@@ -615,6 +615,18 @@ function setupVolumeList({ list, error, addButton, menu }) {
 const sessionVolumes = setupVolumeList(nsVolumeEls);
 const promptVolumes = setupVolumeList(pdVolumeEls);
 
+function populateAgents(body) {
+  agentSelect.innerHTML = '';
+  for (const agent of body.valid_agents || []) {
+    const opt = document.createElement('option');
+    opt.value = agent;
+    opt.textContent = agent;
+    if (agent === body.default_agent) opt.selected = true;
+    agentSelect.appendChild(opt);
+  }
+  agentSelect.disabled = false;
+}
+
 function resetDialog() {
   projectInput.value = '';
   nameInput.value = '';
@@ -644,7 +656,16 @@ function showConfigError(msg) {
 
 async function loadConfig() {
   const project = projectInput.value.trim();
-  if (!project) { resetDialog(); return; }
+  if (!project) {
+    configOk = false;
+    startBtn.disabled = true;
+    projectConfigBtn.disabled = true;
+    projectConfigNote.textContent = '';
+    configBox.classList.remove('error');
+    configBox.textContent = 'Enter a project path to detect configuration.';
+    await loadDefaultAgent();
+    return;
+  }
   const seq = ++configSeq;
   try {
     const { res, body } = await fetchJSON(`/api/config?project=${encodeURIComponent(project)}`);
@@ -659,15 +680,7 @@ async function loadConfig() {
       `agent.mode: ${body.agent_mode}\n` +
       `sandbox: ${body.sandbox_enabled ? 'enabled' : 'disabled'}\n` +
       `wtmcp: ${body.wtmcp_enabled ? 'enabled' : 'disabled'}`;
-    agentSelect.innerHTML = '';
-    for (const agent of body.valid_agents) {
-      const opt = document.createElement('option');
-      opt.value = agent;
-      opt.textContent = agent;
-      if (agent === body.default_agent) opt.selected = true;
-      agentSelect.appendChild(opt);
-    }
-    agentSelect.disabled = false;
+    populateAgents(body);
     configOk = true;
     startBtn.disabled = false;
     projectConfigBtn.disabled = false;
@@ -675,6 +688,26 @@ async function loadConfig() {
   } catch (err) {
     if (seq !== configSeq) return;
     showConfigError(`config lookup failed: ${err}`);
+  }
+}
+
+// Populate the dropdown from the user configuration before a project path is
+// entered, so it is never empty; the same defaults re-apply once a project is
+// entered and override them.
+async function loadDefaultAgent() {
+  const seq = ++configSeq;
+  try {
+    const { res, body } = await fetchJSON('/api/config');
+    if (seq !== configSeq) return;
+    if (!res.ok) throw new Error((body && body.error) || `status ${res.status}`);
+    populateAgents(body);
+  } catch (_) {
+    // Fall back to the supported agents so the dropdown is never empty.
+    if (seq !== configSeq) return;
+    populateAgents({
+      valid_agents: ['claude', 'codex', 'crush', 'omp', 'opencode', 'pi'],
+      default_agent: 'opencode',
+    });
   }
 }
 
@@ -724,6 +757,7 @@ newBtn.addEventListener('click', () => {
   resetDialog();
   dialog.showModal();
   projectInput.focus();
+  loadDefaultAgent();
 });
 cancelBtn.addEventListener('click', () => dialog.close());
 nameInput.addEventListener('input', () => {

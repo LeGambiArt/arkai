@@ -206,7 +206,7 @@ def before_scenario(context, scenario):
     context.get_config_value_patch.start()
 
     # Mock config.load_config to return context.config_data
-    def mock_load_config():
+    def mock_load_config(project_dir="."):
         return context.config_data if context.config_data is not None else {}
 
     context.load_config_patch = patch.object(config, "load_config", side_effect=mock_load_config)

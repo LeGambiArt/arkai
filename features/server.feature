@@ -114,3 +114,8 @@ Feature: Arkai GUI Server Lifecycle
     When I attempt to start a session
     Then the error contains "gw"
     And forkpty is not called
+
+  Scenario: New session dialog gets the user configuration before a project is entered
+    Given a valid .arkai.yaml file
+    When I request the effective session configuration without a project
+    Then the effective session configuration reports the user configuration
