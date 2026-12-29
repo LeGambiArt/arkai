@@ -39,6 +39,50 @@ const tileTemplate = document.getElementById('tile-template');
 const sessions = new Map(); // id -> {tile, term, fitAddon, eventSource, status}
 const dockState = new Map(); // sessionId -> 'left' | 'right' | 'top' | 'bottom'; insertion order = dock order per edge
 let activeId = null;
+/* ---------- workspace name (persisted per browser) ---------- */
+const WORKSPACE_KEY = 'arkai-gui-workspace';
+const WORKSPACE_DEFAULT = 'Workspace';
+const WORKSPACE_MAX_LENGTH = 80;
+const workspaceNameEl = document.getElementById('workspace-name');
+const workspaceDialog = document.getElementById('workspace-dialog');
+const workspaceForm = document.getElementById('workspace-form');
+const workspaceInput = document.getElementById('workspace-input');
+const workspaceCancelBtn = document.getElementById('workspace-cancel');
+
+function getWorkspaceName() {
+  try {
+    const name = localStorage.getItem(WORKSPACE_KEY);
+    if (name && name.trim()) return name.trim().slice(0, WORKSPACE_MAX_LENGTH);
+  } catch (e) { /* storage blocked: keep default */ }
+  return WORKSPACE_DEFAULT;
+}
+function applyWorkspace(name) {
+  const workspace = name.trim().slice(0, WORKSPACE_MAX_LENGTH) || WORKSPACE_DEFAULT;
+  workspaceNameEl.textContent = workspace;
+  workspaceNameEl.title = `Workspace: ${workspace} — click to edit`;
+  workspaceNameEl.setAttribute('aria-label', `Workspace: ${workspace}. Activate to edit workspace name.`);
+  document.title = `Arkai - ${workspace}`;
+  return workspace;
+}
+function saveWorkspace(name) {
+  const workspace = applyWorkspace(name);
+  try { localStorage.setItem(WORKSPACE_KEY, workspace); } catch (e) { /* keep in-memory */ }
+}
+workspaceNameEl.addEventListener('click', () => {
+  workspaceInput.value = getWorkspaceName();
+  workspaceDialog.showModal();
+  workspaceInput.focus();
+  workspaceInput.select();
+});
+workspaceCancelBtn.addEventListener('click', () => workspaceDialog.close());
+workspaceForm.addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  if (!workspaceInput.value.trim()) { workspaceInput.focus(); return; }
+  saveWorkspace(workspaceInput.value);
+  workspaceDialog.close();
+});
+applyWorkspace(getWorkspaceName());
+
 /* ---------- theme (dark / light / auto) ---------- */
 const THEME_KEY = 'arkai-gui-theme';
 const THEME_ORDER = ['dark', 'light', 'auto']; // cycle order from the button
