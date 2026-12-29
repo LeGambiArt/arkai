@@ -77,6 +77,15 @@ Feature: GUI "New prompt" background runs
     When I create a prompt run with an invalid cwd "/definitely/not/here-arkai"
     Then the prompt run creation fails with "cwd is not a directory"
 
+  Scenario: A run with volumes spawns arkai agent prompt with --volume flags
+    Given the prompt subprocess script only writes stdout "ok\n" with exit code 0
+    When I create a prompt run with prompt "say hi" and volumes "/data:ro" and "~/logs"
+    Then the spawned command mounts volumes "/data:ro" and "~/logs"
+
+  Scenario: A run with an invalid volume fails
+    When I create a prompt run with prompt "say hi" and volume "relative/path"
+    Then the prompt run creation fails with "Volume path must be absolute"
+
   Scenario: Credential environment variables are passed to the run
     Given the prompt subprocess script only writes stdout "ok\n" with exit code 0
     When I create a prompt run with prompt "say hi" and credential env MY_KEY=secret-value

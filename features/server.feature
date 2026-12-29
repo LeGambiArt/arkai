@@ -96,6 +96,19 @@ Feature: Arkai GUI Server Lifecycle
     Then the session start is rejected with "reset_session cannot be combined with a session name"
     And the launched agent command is not set
 
+  Scenario: Start session passes requested volumes as --volume flags
+    Given a valid .arkai.yaml file
+    And a session start capturing the launched agent command
+    When I attempt to start a session with volumes
+    Then the launched agent command mounts volumes "/data:ro" and "~/logs"
+
+  Scenario: Start session with an invalid volume is rejected
+    Given a valid .arkai.yaml file
+    And a session start capturing the launched agent command
+    When I attempt to start a session with volume "relative/path"
+    Then the session start is rejected with "Volume path must be absolute or start with '~/': got 'relative/path'"
+    And the launched agent command is not set
+
   Scenario: Start session answers 400 when a keychain credential cannot be read
     Given starting a session with an unreadable keychain credential
     When I attempt to start a session

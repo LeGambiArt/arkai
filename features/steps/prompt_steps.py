@@ -113,6 +113,7 @@ def _create(
     model=None,
     cwd=None,
     credential_env=None,
+    volumes=None,
 ):
     FakePopen = _make_fake_popen(context)
     # Track live processes for the killpg fake.
@@ -142,6 +143,7 @@ def _create(
                 prompt,
                 cwd=cwd,
                 credential_env=credential_env,
+                volumes=volumes,
             )
         except ValueError as exc:
             context.prompt_creation_error = str(exc)
@@ -267,6 +269,16 @@ def step_create_invalid_cwd(context, cwd):
     _create(context, "say hi", cwd=cwd)
 
 
+@when('I create a prompt run with prompt "{prompt}" and volumes "{first}" and "{second}"')  # ty: ignore[call-non-callable]
+def step_create_volumes(context, prompt, first, second):
+    _create(context, prompt, volumes=[first, second])
+
+
+@when('I create a prompt run with prompt "{prompt}" and volume "{volume}"')  # ty: ignore[call-non-callable]
+def step_create_volume(context, prompt, volume):
+    _create(context, prompt, volumes=[volume])
+
+
 @when('I create a prompt run with prompt "{prompt}" and credential env {key}={value}')  # ty: ignore[call-non-callable]
 def step_create_credential_env(context, prompt, key, value):
     _create(context, prompt, credential_env={key: value})
@@ -334,6 +346,14 @@ def step_command_contains(context, flag):
 def step_command_flag_value(context, flag, value):
     cmd = context.spawned_commands[-1]
     assert cmd[cmd.index(flag) + 1] == value
+
+
+@then('the spawned command mounts volumes "{first}" and "{second}"')  # ty: ignore[call-non-callable]
+def step_command_volumes(context, first, second):
+    assert context.prompt_creation_error is None, context.prompt_creation_error
+    cmd = context.spawned_commands[-1]
+    positions = [index for index, token in enumerate(cmd) if token == "--volume"]
+    assert [cmd[index + 1] for index in positions] == [first, second]
 
 
 @then("the prompt is passed as a single argument")  # ty: ignore[call-non-callable]

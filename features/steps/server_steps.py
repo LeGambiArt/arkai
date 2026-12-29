@@ -331,6 +331,21 @@ def step_capture_session_command(context):
     context.exec_patch.start()
 
 
+@when("I attempt to start a session with volumes")  # ty: ignore[call-non-callable]
+def step_attempt_start_session_volumes(context):
+    _attempt_start(
+        context,
+        name="",
+        reset_session=False,
+        volumes=["/data:ro", "~/logs"],
+    )
+
+
+@when('I attempt to start a session with volume "{volume}"')  # ty: ignore[call-non-callable]
+def step_attempt_start_session_bad_volume(context, volume):
+    _attempt_start(context, name="", reset_session=False, volumes=[volume])
+
+
 @when("I attempt to start a session with reset_session")  # ty: ignore[call-non-callable]
 def step_attempt_start_session_reset(context):
     _attempt_start(context, name="", reset_session=True)
@@ -341,7 +356,7 @@ def step_attempt_start_session_reset_name(context, name):
     _attempt_start(context, name=name, reset_session=True)
 
 
-def _attempt_start(context, name, reset_session):
+def _attempt_start(context, name, reset_session, volumes=None):
     created = None
     try:
         created = server_module.MANAGER.create_session(
@@ -349,6 +364,7 @@ def _attempt_start(context, name, reset_session):
             agent="opencode",
             name=name,
             reset_session=reset_session,
+            volumes=volumes,
         )
         context.create_error = None
     except Exception as exc:
@@ -373,6 +389,15 @@ def step_launched_command_contains(context, flag):
     assert context.create_error is None, context.create_error
     assert context.launched_command is not None, "the agent was not launched"
     assert flag in context.launched_command
+
+
+@then('the launched agent command mounts volumes "{first}" and "{second}"')  # ty: ignore[call-non-callable]
+def step_launched_command_volumes(context, first, second):
+    assert context.create_error is None, context.create_error
+    command = context.launched_command
+    assert command is not None, "the agent was not launched"
+    positions = [index for index, token in enumerate(command) if token == "--volume"]
+    assert [command[index + 1] for index in positions] == [first, second]
 
 
 @then('the session start is rejected with "{message}"')  # ty: ignore[call-non-callable]

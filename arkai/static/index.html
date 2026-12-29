@@ -67,6 +67,19 @@
     <label>Agent
       <select id="ns-agent" name="agent" disabled></select>
     </label>
+    <template id="volume-list-template">
+      <div class="ns-volumes-head">
+        <label>Volumes <span class="muted">(optional)</span></label>
+        <button type="button" class="ns-add-volume" title="Add a volume" aria-label="Add a volume" aria-haspopup="menu" aria-expanded="false">+</button>
+        <div class="ns-add-menu" role="menu" hidden>
+          <button type="button" role="menuitem" data-kind="folder">Folder…</button>
+          <button type="button" role="menuitem" data-kind="file">File…</button>
+        </div>
+      </div>
+      <div class="list-rows ns-volumes" aria-label="Volumes"></div>
+      <p class="field-error ns-volumes-error" role="alert"></p>
+    </template>
+    <div id="ns-volumes-mount" class="ns-volumes-mount"></div>
     <label>Session name <span class="muted">(optional)</span>
       <input type="text" id="ns-name" name="name" autocomplete="off" placeholder="leave empty for default">
     </label>
@@ -108,6 +121,7 @@
         <label class="radio-row"><input type="radio" name="pd-target" value="cloud:vertex"> Cloud: vertex</label>
         <label class="radio-row"><input type="radio" name="pd-target" value="cloud:custom"> Cloud: custom</label>
       </fieldset>
+      <div id="pd-volumes-mount" class="ns-volumes-mount"></div>
       <label>Model <span class="muted">(optional)</span>
         <input type="text" id="pd-model" name="model" autocomplete="off" placeholder="default from configuration">
       </label>

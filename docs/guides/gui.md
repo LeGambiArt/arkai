@@ -63,6 +63,10 @@ dependencies are installed for it.
 
 The new-session dialog has a **Reset session for this directory** checkbox (disabled once a session name is entered, since the two are exclusive). Ticking it makes the server launch the tile with `arkai agent start -S`, deleting the directory's saved session — metadata, native threads, transcripts and OMP prompt history — before starting a fresh one. It is the GUI equivalent of the CLI's `-S` / `--reset-session` and is irreversible.
 
+The dialog also has a **Volumes** section for extra sandbox mounts the session should see. A **+** button aligned with the section label opens a small menu (**Folder…** / **File…**); either choice opens a native picker on the machine running the GUI server (`osascript` on macOS, `zenity` or `kdialog` on Linux, PowerShell on Windows) and adds the chosen path as a row. Each row holds one mount, with a **read only** checkbox that appends `:ro` (read-write is the default) and a trashcan button to remove it. Paths may also be typed by hand; they follow the CLI's `--volume` format (`/path` or `~/path`). The entries are passed to the launched `arkai agent start` as repeated `--volume` flags and are merged with whatever volumes the active sandbox profile mounts, so the agent can reach host paths that are not part of the project. Volumes are validated before the session starts — entries must be absolute (or start with `~/`), may only use the `:ro` flag, and the same path may not appear with conflicting flags — and invalid entries block the start with an error message. Mounts requested here are per-session and are not saved to the sandbox profile.
+
+The **New prompt** dialog has the same **Volumes** section and accepts mounts in the same `--volume` format. The selected volumes are passed to the `arkai agent prompt` run as repeated `--volume` flags on top of the active sandbox profile, are validated the same way, and are not saved to the sandbox profile.
+
 Each tile in the GUI is an `arkai agent start` process running under a
 PTY owned by the server. `arkai server stop` terminates the server's
 agent sessions: it sends SIGTERM to each session's process group, waits
@@ -199,15 +203,21 @@ See the `server.*` keys in the
 - `server.token` (default `null`) — optional fixed token.
 - `server.open_browser` (default `true`) — open a browser tab on start.
 
-## Picking a project directory
+## Picking paths with native dialogs
 
 The "Browse…" button next to the project path field asks the server to
 open a native directory picker on the machine running the GUI server
 (`osascript` on macOS, `zenity` or `kdialog` on Linux, PowerShell
 `FolderBrowserDialog` on Windows). The selected absolute path is returned
-to the page and filled into the field. This requires the server to run in
-a GUI session; if no picker is available the page shows the error and the
-path field remains editable by hand.
+to the page and filled into the field. The volumes sections (new-session and new-prompt dialogs) work the
+same way: each **+** button opens a menu with **Folder…** (that same
+folder picker) and **File…** (a file chooser: `choose file` on macOS,
+`zenity --file-selection` or `kdialog --getopenfilename` on Linux,
+PowerShell `OpenFileDialog` on Windows). Either chosen path is added to
+the volumes list as a row; a directory picked via **Folder…** is mounted
+as a directory, a file picked via **File…** as a file. This requires the
+server to run in a GUI session; if no picker is available the page shows
+the error and the fields remain editable by hand.
 
 ## What it is not
 

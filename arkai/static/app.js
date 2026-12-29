@@ -19,6 +19,21 @@ const browseBtn = document.getElementById('ns-browse');
 const newBtn = document.getElementById('new-session-btn');
 const projectConfigBtn = document.getElementById('ns-project-config');
 const projectConfigNote = document.getElementById('ns-project-config-note');
+// Mount the shared volumes block (from #volume-list-template) into a dialog
+// mount point and return the elements the volume list wiring needs.
+function mountVolumeList(mountId) {
+  const mount = document.getElementById(mountId);
+  const template = document.getElementById('volume-list-template');
+  mount.append(template.content.cloneNode(true));
+  return {
+    list: mount.querySelector('.ns-volumes'),
+    error: mount.querySelector('.ns-volumes-error'),
+    addButton: mount.querySelector('.ns-add-volume'),
+    menu: mount.querySelector('.ns-add-menu'),
+  };
+}
+const nsVolumeEls = mountVolumeList('ns-volumes-mount');
+const pdVolumeEls = mountVolumeList('pd-volumes-mount');
 const tileTemplate = document.getElementById('tile-template');
 
 const sessions = new Map(); // id -> {tile, term, fitAddon, eventSource, status}
@@ -468,6 +483,138 @@ let configTimer = null;
 let configOk = false;
 let configSeq = 0;
 
+const VOLUME_PATH_RE = /^(\/|~\/)[^:\x00-\x1f]*$/;
+
+const TRASH_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>';
+
+function makeTrashButton(label) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'icon-btn volume-remove';
+  button.title = label;
+  button.setAttribute('aria-label', label);
+  button.innerHTML = TRASH_ICON;
+  return button;
+}
+
+// Shared volume rows for the new-session and prompt dialogs: a typed path
+// input, a read-only checkbox (appends ":ro") and a trashcan removal button.
+// The native picker flow (+ button and Folder…/File… menu) is optional.
+function setupVolumeList({ list, error, addButton, menu }) {
+  const rows = () => [...list.querySelectorAll('.list-row')];
+
+  function entries() {
+    const result = [];
+    for (const row of rows()) {
+      const path = row.querySelector('.volume-path').value.trim();
+      if (!path) continue;
+      const readOnly = row.querySelector('.volume-readonly').checked;
+      result.push(readOnly ? `${path}:ro` : path);
+    }
+    return result;
+  }
+
+  function refresh() {
+    // Mirror utils.validate_volumes: same path is only an error with
+    // conflicting flags; exact duplicates are deduped at launch.
+    const seen = new Map();
+    const problems = [];
+    for (const row of rows()) {
+      const path = row.querySelector('.volume-path').value.trim();
+      if (!path) continue;
+      if (!VOLUME_PATH_RE.test(path)) { problems.push(`invalid path: ${path}`); continue; }
+      const flag = row.querySelector('.volume-readonly').checked ? 'ro' : '';
+      if (seen.has(path) && seen.get(path) !== flag) {
+        problems.push(`conflicting read-only flags for ${path}`);
+      } else {
+        seen.set(path, flag);
+      }
+    }
+    error.textContent = problems.join('; ');
+    return problems.length === 0;
+  }
+
+  function addRow(path) {
+    const row = document.createElement('div');
+    row.className = 'list-row volume-row';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'volume-path';
+    input.placeholder = '/path or ~/path';
+    input.autocomplete = 'off';
+    input.spellcheck = false;
+    input.value = path || '';
+    input.addEventListener('input', refresh);
+    const roLabel = document.createElement('label');
+    roLabel.className = 'checkbox-row volume-readonly-label';
+    const ro = document.createElement('input');
+    ro.type = 'checkbox';
+    ro.className = 'volume-readonly';
+    roLabel.append(ro, Object.assign(document.createElement('span'), { textContent: 'read only' }));
+    const remove = makeTrashButton('Remove volume');
+    remove.addEventListener('click', () => { row.remove(); refresh(); });
+    row.append(input, roLabel, remove);
+    list.append(row);
+    return input;
+  }
+
+  function clear() {
+    list.textContent = '';
+    error.textContent = '';
+  }
+
+  if (addButton && menu) {
+    const toggleAddMenu = (open) => {
+      const show = open === undefined ? menu.hidden : open;
+      menu.hidden = !show;
+      addButton.setAttribute('aria-expanded', String(show));
+    };
+
+    async function pick(kind) {
+      toggleAddMenu(false);
+      addButton.disabled = true;
+      try {
+        const { res, body } = await fetchJSON(kind === 'file' ? '/api/pick-file' : '/api/pick-directory', {
+          method: 'POST',
+        });
+        if (!res.ok) {
+          error.textContent = (body && body.error) || `${kind} picker unavailable (${res.status})`;
+          return;
+        }
+        if (body && body.cancelled) return;
+        if (body && body.path) {
+          const input = addRow(body.path);
+          input.focus();
+        }
+        refresh();
+      } catch (err) {
+        error.textContent = `${kind} picker failed: ${err}`;
+      } finally {
+        addButton.disabled = false;
+      }
+    }
+
+    addButton.addEventListener('click', () => toggleAddMenu());
+    menu.addEventListener('click', (ev) => {
+      const item = ev.target.closest('[data-kind]');
+      if (item) pick(item.dataset.kind);
+    });
+    document.addEventListener('click', (ev) => {
+      if (!menu.hidden && !menu.contains(ev.target) && ev.target !== addButton) {
+        toggleAddMenu(false);
+      }
+    });
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && !menu.hidden) toggleAddMenu(false);
+    });
+  }
+
+  return { entries, refresh, addRow, clear };
+}
+
+const sessionVolumes = setupVolumeList(nsVolumeEls);
+const promptVolumes = setupVolumeList(pdVolumeEls);
+
 function resetDialog() {
   projectInput.value = '';
   nameInput.value = '';
@@ -481,6 +628,7 @@ function resetDialog() {
   startBtn.disabled = true;
   projectConfigBtn.disabled = true;
   projectConfigNote.textContent = '';
+  sessionVolumes.clear();
 }
 
 function showConfigError(msg) {
@@ -587,15 +735,18 @@ nameInput.addEventListener('input', () => {
 form.addEventListener('submit', async (ev) => {
   ev.preventDefault();
   if (!configOk) return;
+  if (!sessionVolumes.refresh()) { nsVolumeEls.error.scrollIntoView({ block: 'nearest' }); return; }
   startBtn.disabled = true;
   const project = projectInput.value.trim();
   const agent = agentSelect.value;
   const name = nameInput.value.trim();
+  const volumes = sessionVolumes.entries();
   // Build and lay out the tile first so the agent's PTY is born with the
   // fitted size instead of a server-side default it has to correct later.
   const prepared = prepareTile(project, agent, name);
   try {
     const payload = { project, agent, name };
+    if (volumes.length) payload.volumes = volumes;
     if (resetInput.checked && !name) payload.reset_session = true;
     if (prepared.cols !== null && prepared.rows !== null) {
       payload.cols = prepared.cols;
@@ -746,6 +897,7 @@ function resetPromptForm() {
   pdModel.value = '';
   pdPrompt.value = '';
   pdCwd.value = '';
+  promptVolumes.clear();
   pdFormError.hidden = true;
   pdFormError.textContent = '';
   delete pdFormError.dataset.kind;
@@ -892,6 +1044,7 @@ promptForm.addEventListener('submit', async (ev) => {
   const prompt = pdPrompt.value.trim();
   if (!prompt) { showPromptFormError('Enter a prompt'); return; }
   if (!promptConfigOk) return;
+  if (!promptVolumes.refresh()) { pdVolumeEls.error.scrollIntoView({ block: 'nearest' }); return; }
   pdRunBtn.disabled = true;
   pdFormError.hidden = true;
   pdFormError.textContent = '';
@@ -899,6 +1052,7 @@ promptForm.addEventListener('submit', async (ev) => {
   const checked = promptForm.querySelector('input[name="pd-target"]:checked');
   const rawTarget = checked ? checked.value : 'default';
   const cwd = pdCwd.value.trim();
+  const volumes = promptVolumes.entries();
   const payload = {
     name: pdName.value.trim(),
     agent: pdAgent.value,
@@ -906,6 +1060,7 @@ promptForm.addEventListener('submit', async (ev) => {
     prompt,
   };
   if (cwd) payload.cwd = cwd;
+  if (volumes.length) payload.volumes = volumes;
   if (rawTarget === 'default' || rawTarget === 'local') {
     payload.target = rawTarget;
   } else if (rawTarget.startsWith('cloud:')) {
@@ -1944,10 +2099,7 @@ function buildSimpleListRows(entry, memberKey, placeholder, rowValidator) {
       input.value = entryValue;
       input.placeholder = placeholder || '';
       input.autocomplete = 'off';
-      const remove = document.createElement('button');
-      remove.type = 'button';
-      remove.textContent = '×';
-      remove.className = 'danger';
+      const remove = makeTrashButton('Remove volume');
       remove.addEventListener('click', () => { items.splice(index, 1); write(); render(); });
       input.addEventListener('input', () => { items[index] = input.value; write(); });
       rowEl.append(input, remove);

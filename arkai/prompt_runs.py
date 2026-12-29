@@ -20,6 +20,7 @@ import uuid
 from dataclasses import dataclass, field
 
 from arkai import config as arkai_config
+from arkai import utils
 
 PROMPT_TARGETS = ("default", "local", "cloud")
 ALLOWED_CLOUD_SERVICES = arkai_config.CLOUD_SERVICES
@@ -31,22 +32,6 @@ BUFFER_MAX_CHUNKS = 2000
 CLOSE_TIMEOUT_SECONDS = 3
 
 _TRUNCATION_MARKER = "\n[output truncated]\n"
-
-
-def build_prompt_command(agent, target, cloud_service, model, prompt):
-    arkai_bin = shutil.which("arkai")
-    if arkai_bin:
-        cmd = [arkai_bin, "agent", "prompt", "--agent", agent]
-    else:
-        cmd = [sys.executable, "-m", "arkai", "agent", "prompt", "--agent", agent]
-    if target == "local":
-        cmd.append("--local")
-    elif target == "cloud":
-        cmd += ["--cloud", cloud_service]
-    if model:
-        cmd += ["--model", model]
-    cmd.append(prompt)
-    return cmd
 
 
 class _CappedBuffer:
@@ -71,6 +56,24 @@ class _CappedBuffer:
         return piece
 
 
+def build_prompt_command(agent, target, cloud_service, model, prompt, volumes=None):
+    arkai_bin = shutil.which("arkai")
+    if arkai_bin:
+        cmd = [arkai_bin, "agent", "prompt", "--agent", agent]
+    else:
+        cmd = [sys.executable, "-m", "arkai", "agent", "prompt", "--agent", agent]
+    if target == "local":
+        cmd.append("--local")
+    elif target == "cloud":
+        cmd += ["--cloud", cloud_service]
+    if model:
+        cmd += ["--model", model]
+    for volume in volumes or []:
+        cmd += ["--volume", volume]
+    cmd.append(prompt)
+    return cmd
+
+
 @dataclass
 class PromptRun:
     id: str
@@ -81,6 +84,7 @@ class PromptRun:
     model: str | None
     prompt: str
     cwd: str | None = None
+    volumes: list | None = None
     status: str = "running"  # running | done | error | closed
     created_at: float = field(default_factory=time.time)
     exit_code: int | None = None
@@ -138,6 +142,7 @@ class PromptRun:
             "created_at": self.created_at,
             "exit_code": self.exit_code,
             "cwd": self.cwd,
+            "volumes": self.volumes,
         }
 
     def detail_dict(self):
@@ -167,12 +172,22 @@ class PromptRunManager:
             return [r.to_dict() for r in self.runs.values()]
 
     def create(
-        self, name, agent, target, cloud_service, model, prompt, cwd=None, credential_env=None
+        self,
+        name,
+        agent,
+        target,
+        cloud_service,
+        model,
+        prompt,
+        cwd=None,
+        credential_env=None,
+        volumes=None,
     ):
         if cwd is not None:
             cwd = os.fspath(cwd)
             if not os.path.isdir(cwd):
                 raise ValueError(f"cwd is not a directory: {cwd}")
+        volumes = utils.clean_volumes(volumes)
         if credential_env is not None:
             credential_env = dict(credential_env)
         if not isinstance(prompt, str) or not prompt.strip():
@@ -197,7 +212,7 @@ class PromptRunManager:
             raise ValueError(f"name must be at most {MAX_NAME_CHARS} characters")
         model = (model or "").strip() or None
 
-        cmd = build_prompt_command(agent, target, cloud_service, model, prompt)
+        cmd = build_prompt_command(agent, target, cloud_service, model, prompt, volumes)
         try:
             proc = subprocess.Popen(
                 cmd,
@@ -219,6 +234,7 @@ class PromptRunManager:
             cloud_service=cloud_service,
             model=model,
             cwd=cwd,
+            volumes=volumes,
             prompt=prompt,
             process=proc,
         )

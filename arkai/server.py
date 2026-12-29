@@ -88,7 +88,7 @@ class Session:
         }
 
 
-def _agent_start_command(agent, name="", reset_session: bool = False):
+def _agent_start_command(agent, name="", reset_session: bool = False, volumes: list | None = None):
     arkai_bin = shutil.which("arkai")
     if arkai_bin:
         cmd = [arkai_bin, "agent", "start", "--agent", agent]
@@ -98,6 +98,8 @@ def _agent_start_command(agent, name="", reset_session: bool = False):
         cmd += ["--session", name]
     elif reset_session:
         cmd.append("-S")
+    for volume in volumes or []:
+        cmd += ["--volume", volume]
     return cmd
 
 
@@ -184,6 +186,7 @@ class SessionManager:
         cols: int | None = None,
         rows: int | None = None,
         reset_session: bool = False,
+        volumes: list | None = None,
     ):
         resolved = _validate_project(project)
         if agent not in arkai_config.VALID_AGENTS:
@@ -192,6 +195,7 @@ class SessionManager:
             )
         if reset_session and name:
             raise ValueError("reset_session cannot be combined with a session name")
+        volumes = utils.clean_volumes(volumes)
         if cols is None and rows is None:
             winsize = (120, 30)
         else:
@@ -202,7 +206,7 @@ class SessionManager:
                 raise ValueError("cols must be 2..500 and rows 2..200")
             winsize = (cols, rows)
 
-        cmd = _agent_start_command(agent, name, reset_session)
+        cmd = _agent_start_command(agent, name, reset_session, volumes)
 
         credential_env = _session_credential_bindings(resolved)
 
@@ -532,6 +536,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_prompt_create()
         if path == "/api/pick-directory":
             return self._handle_pick_directory()
+        if path == "/api/pick-file":
+            return self._handle_pick_file()
         if path == "/api/mouse/warp":
             return self._handle_mouse_warp()
         if path == "/api/credentials/forget":
@@ -650,8 +656,14 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(200, result)
 
     def _handle_pick_directory(self):
+        return self._handle_pick(pick_directory)
+
+    def _handle_pick_file(self):
+        return self._handle_pick(pick_file)
+
+    def _handle_pick(self, picker):
         try:
-            path = pick_directory()
+            path = picker()
         except DirectoryPickerUnavailable as exc:
             return self._json(503, {"error": str(exc)})
         except RuntimeError as exc:
@@ -692,6 +704,9 @@ class Handler(BaseHTTPRequestHandler):
         reset_session = payload.get("reset_session", False)
         if not isinstance(reset_session, bool):
             return self._json(400, {"error": "reset_session must be a boolean"})
+        volumes = payload.get("volumes")
+        if volumes is not None and not isinstance(volumes, list):
+            return self._json(400, {"error": "volumes must be a list of strings"})
         cols, rows = payload.get("cols"), payload.get("rows")
         try:
             if cols is not None:
@@ -702,7 +717,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(400, {"error": "cols and rows must be integers"})
         try:
             session = MANAGER.create_session(
-                project, agent, name, cols=cols, rows=rows, reset_session=reset_session
+                project,
+                agent,
+                name,
+                cols=cols,
+                rows=rows,
+                reset_session=reset_session,
+                volumes=volumes,
             )
         except (RuntimeError, ValueError) as exc:
             return self._json(400, {"error": str(exc)})
@@ -743,6 +764,7 @@ class Handler(BaseHTTPRequestHandler):
         cloud_service = payload.get("cloud_service")
         model = payload.get("model")
         cwd = payload.get("cwd")
+        volumes = payload.get("volumes")
         prompt_text = payload.get("prompt", "")
         if cwd is not None and not isinstance(cwd, str):
             return self._json(400, {"error": "cwd must be a string"})
@@ -757,6 +779,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(400, {"error": "cloud_service must be a string"})
         if model is not None and not isinstance(model, str):
             return self._json(400, {"error": "model must be a string"})
+        if volumes is not None and not isinstance(volumes, list):
+            return self._json(400, {"error": "volumes must be a list of strings"})
         if not isinstance(prompt_text, str):
             return self._json(400, {"error": "prompt must be a string"})
         try:
@@ -783,6 +807,7 @@ class Handler(BaseHTTPRequestHandler):
                 prompt_text,
                 cwd=cwd,
                 credential_env=credential_env,
+                volumes=volumes,
             )
         except ValueError as exc:
             return self._json(400, {"error": str(exc)})
@@ -1233,21 +1258,39 @@ def _run_picker_command(cmd: list[str]) -> tuple[int, str, str]:
     return proc.returncode, proc.stdout, proc.stderr
 
 
-def _picker_command() -> list[str]:
-    """Return the native directory picker command for this platform."""
+def _picker_command(kind: str = "directory") -> list[str]:
+    """Return the native picker command for this platform.
+
+    kind is "directory" (pick a folder) or "file" (pick a single file).
+    """
+    if kind == "directory":
+        prompt = "Select project directory"
+    elif kind == "file":
+        prompt = "Select a file to mount"
+    else:
+        raise ValueError(f"unknown picker kind: {kind!r}")
+
     if sys.platform == "darwin":
+        chooser = "choose folder" if kind == "directory" else "choose file"
         return [
             "osascript",
             "-e",
-            'POSIX path of (choose folder with prompt "Select project directory")',
+            f'POSIX path of ({chooser} with prompt "{prompt}")',
         ]
     if sys.platform == "win32":
-        script = (
-            "Add-Type -AssemblyName System.Windows.Forms; "
-            "$d = New-Object System.Windows.Forms.FolderBrowserDialog; "
-            "$d.Description = 'Select project directory'; "
-            "if ($d.ShowDialog() -eq 'OK') { Write-Output $d.SelectedPath } else { exit 3 }"
-        )
+        if kind == "directory":
+            body = (
+                "$d = New-Object System.Windows.Forms.FolderBrowserDialog; "
+                f"$d.Description = '{prompt}'; "
+                "if ($d.ShowDialog() -eq 'OK') { Write-Output $d.SelectedPath } else { exit 3 }"
+            )
+        else:
+            body = (
+                "$d = New-Object System.Windows.Forms.OpenFileDialog; "
+                f"$d.Title = '{prompt}'; "
+                "if ($d.ShowDialog() -eq 'OK') { Write-Output $d.FileName } else { exit 3 }"
+            )
+        script = f"Add-Type -AssemblyName System.Windows.Forms; {body}"
         for candidate in ("pwsh", "powershell"):
             executable = shutil.which(candidate)
             if executable:
@@ -1256,18 +1299,45 @@ def _picker_command() -> list[str]:
 
     zenity = shutil.which("zenity")
     if zenity:
-        return [
-            zenity,
-            "--file-selection",
-            "--directory",
-            "--title=Select project directory",
-        ]
+        cmd = [zenity, "--file-selection", f"--title={prompt}"]
+        if kind == "directory":
+            cmd.insert(1, "--directory")
+        return cmd
     kdialog = shutil.which("kdialog")
     if kdialog:
-        return [kdialog, "--getexistingdirectory", "", "Select project directory"]
-    raise DirectoryPickerUnavailable(
-        "no native directory picker available (need zenity or kdialog)"
-    )
+        if kind == "directory":
+            return [kdialog, "--getexistingdirectory", "", prompt]
+        return [kdialog, "--getopenfilename", "", prompt]
+    raise DirectoryPickerUnavailable("no native picker available (need zenity or kdialog)")
+
+
+def _pick_path(kind: str) -> str | None:
+    """Open a native picker dialog and return the selected path.
+
+    kind is "directory" or "file". Returns None when the user cancels.
+    Raises DirectoryPickerUnavailable when no picker is available, and
+    RuntimeError when the picker fails.
+    """
+    cmd = _picker_command(kind)
+    returncode, stdout, stderr = _run_picker_command(cmd)
+    if returncode != 0:
+        error = stderr.strip().lower()
+        # Empty stderr or an explicit cancel message means the user dismissed it.
+        if (returncode in (1, 3) and not error) or "cancel" in error or "canceled" in error:
+            return None
+        noun = "directory" if kind == "directory" else "file"
+        raise RuntimeError(stderr.strip() or f"{noun} picker exited with status {returncode}")
+
+    path = stdout.strip()
+    if not path:
+        return None
+    path = os.path.normpath(path)
+    if kind == "directory":
+        if not os.path.isdir(path):
+            raise RuntimeError(f"selected path is not a directory: {path}")
+    elif not os.path.isfile(path):
+        raise RuntimeError(f"selected path is not a file: {path}")
+    return path
 
 
 def pick_directory() -> str | None:
@@ -1276,22 +1346,16 @@ def pick_directory() -> str | None:
     Returns None when the user cancels. Raises DirectoryPickerUnavailable when
     no picker is available, and RuntimeError when the picker fails.
     """
-    cmd = _picker_command()
-    returncode, stdout, stderr = _run_picker_command(cmd)
-    if returncode != 0:
-        error = stderr.strip().lower()
-        # Empty stderr or an explicit cancel message means the user dismissed it.
-        if (returncode in (1, 3) and not error) or "cancel" in error or "canceled" in error:
-            return None
-        raise RuntimeError(stderr.strip() or f"directory picker exited with status {returncode}")
+    return _pick_path("directory")
 
-    path = stdout.strip()
-    if not path:
-        return None
-    path = os.path.normpath(path)
-    if not os.path.isdir(path):
-        raise RuntimeError(f"selected path is not a directory: {path}")
-    return path
+
+def pick_file() -> str | None:
+    """Open a native file dialog and return the selected path.
+
+    Returns None when the user cancels. Raises DirectoryPickerUnavailable when
+    no picker is available, and RuntimeError when the picker fails.
+    """
+    return _pick_path("file")
 
 
 class _CGPoint(ctypes.Structure):

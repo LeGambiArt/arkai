@@ -5,6 +5,7 @@ import os
 import pytest
 
 import arkai.server as server
+import arkai.utils as utils
 
 
 def test_config_summary_uses_project_agent(tmp_path, monkeypatch):
@@ -160,15 +161,209 @@ def test_create_session_passes_reset_session_to_command(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "_session_credential_bindings", lambda project: {})
     monkeypatch.setattr(server.threading, "Thread", lambda *a, **k: FakeThread())
 
-    def fake_command(agent, name, reset_session):
-        captured.append((agent, name, reset_session))
+    def fake_command(agent, name, reset_session, volumes=None):
+        captured.append((agent, name, reset_session, volumes))
         return ["arkai", "agent", "start", "--agent", agent]
 
     monkeypatch.setattr(server, "_agent_start_command", fake_command)
 
     mgr = server.SessionManager()
     mgr.create_session(project=str(tmp_path), agent="opencode", reset_session=True)
-    assert captured == [("opencode", "", True)]
+    assert captured == [("opencode", "", True, [])]
+
+
+def test_agent_start_command_includes_volumes(monkeypatch):
+    monkeypatch.setattr(server.shutil, "which", lambda name: "/usr/local/bin/arkai")
+    cmd = server._agent_start_command("omp", volumes=["/data:ro", "~/logs"])
+    assert cmd == [
+        "/usr/local/bin/arkai",
+        "agent",
+        "start",
+        "--agent",
+        "omp",
+        "--volume",
+        "/data:ro",
+        "--volume",
+        "~/logs",
+    ]
+
+
+def test_agent_start_command_omits_volumes_when_empty(monkeypatch):
+    monkeypatch.setattr(server.shutil, "which", lambda name: None)
+    cmd = server._agent_start_command("omp", volumes=[])
+    assert "--volume" not in cmd
+
+
+def test_create_session_passes_volumes_to_command(tmp_path, monkeypatch):
+    captured = []
+
+    class FakeThread:
+        def start(self):
+            pass
+
+    monkeypatch.setattr(server.os, "forkpty", lambda: (4245, 96))
+    monkeypatch.setattr(server, "set_winsize", lambda fd, cols, rows: None)
+    monkeypatch.setattr(server.shutil, "which", lambda name: None)
+    monkeypatch.setattr(server, "_session_credential_bindings", lambda project: {})
+    monkeypatch.setattr(server.threading, "Thread", lambda *a, **k: FakeThread())
+
+    def fake_command(agent, name, reset_session, volumes=None):
+        captured.append((agent, name, reset_session, volumes))
+        return ["arkai", "agent", "start", "--agent", agent]
+
+    monkeypatch.setattr(server, "_agent_start_command", fake_command)
+
+    mgr = server.SessionManager()
+    mgr.create_session(project=str(tmp_path), agent="opencode", volumes=["/data:ro", "/logs"])
+    assert captured == [("opencode", "", False, ["/data:ro", "/logs"])]
+
+
+def test_create_session_rejects_invalid_volume(tmp_path):
+    mgr = server.SessionManager()
+    with pytest.raises(ValueError, match="Volume path must be absolute"):
+        mgr.create_session(project=str(tmp_path), agent="opencode", volumes=["relative/path"])
+
+
+def test_create_session_rejects_volume_with_bad_flag(tmp_path):
+    mgr = server.SessionManager()
+    with pytest.raises(ValueError, match="Unsupported volume flag"):
+        mgr.create_session(project=str(tmp_path), agent="opencode", volumes=["/data:rw"])
+
+
+def test_create_session_rejects_non_string_volume(tmp_path):
+    mgr = server.SessionManager()
+    with pytest.raises(ValueError, match="must be a string"):
+        mgr.create_session(project=str(tmp_path), agent="opencode", volumes=[123])
+
+
+def test_create_session_rejects_non_list_volumes(tmp_path):
+    mgr = server.SessionManager()
+    with pytest.raises(ValueError, match="volumes must be a list"):
+        mgr.create_session(
+            project=str(tmp_path),
+            agent="opencode",
+            volumes="/data:ro",  # ty: ignore[invalid-argument-type]
+        )
+
+
+def test_create_session_rejects_conflicting_volume_flags(tmp_path):
+    mgr = server.SessionManager()
+    with pytest.raises(ValueError, match="conflicting flags"):
+        mgr.create_session(project=str(tmp_path), agent="opencode", volumes=["/data", "/data:ro"])
+
+
+def test_clean_volumes_trims_and_drops_empty_entries():
+    assert utils.clean_volumes(["  /data:ro  ", "", "   "]) == ["/data:ro"]
+
+
+def test_clean_volumes_accepts_none():
+    assert utils.clean_volumes(None) == []
+
+
+def test_picker_command_darwin_file(monkeypatch):
+    monkeypatch.setattr(server.sys, "platform", "darwin")
+    cmd = server._picker_command("file")
+    assert cmd[0] == "osascript"
+    assert "choose file" in cmd[2]
+
+
+def test_picker_command_darwin_directory(monkeypatch):
+    monkeypatch.setattr(server.sys, "platform", "darwin")
+    cmd = server._picker_command("directory")
+    assert cmd[0] == "osascript"
+    assert "choose folder" in cmd[2]
+
+
+def test_picker_command_rejects_unknown_kind():
+    with pytest.raises(ValueError, match="unknown picker kind"):
+        server._picker_command("bogus")
+
+
+def test_picker_command_linux_file_uses_file_selection(monkeypatch):
+    monkeypatch.setattr(server.sys, "platform", "linux")
+    monkeypatch.setattr(
+        server.shutil, "which", lambda name: "/usr/bin/zenity" if name == "zenity" else None
+    )
+    cmd = server._picker_command("file")
+    assert cmd[0] == "/usr/bin/zenity"
+    assert "--directory" not in cmd
+
+
+def test_picker_command_linux_directory_uses_directory_flag(monkeypatch):
+    monkeypatch.setattr(server.sys, "platform", "linux")
+    monkeypatch.setattr(
+        server.shutil, "which", lambda name: "/usr/bin/zenity" if name == "zenity" else None
+    )
+    cmd = server._picker_command("directory")
+    assert "--directory" in cmd
+
+
+def test_picker_command_kdialog_file(monkeypatch):
+    monkeypatch.setattr(server.sys, "platform", "linux")
+    monkeypatch.setattr(
+        server.shutil, "which", lambda name: "/usr/bin/kdialog" if name == "kdialog" else None
+    )
+    cmd = server._picker_command("file")
+    assert "--getopenfilename" in cmd
+
+
+def test_picker_command_linux_without_picker_raises(monkeypatch):
+    monkeypatch.setattr(server.sys, "platform", "linux")
+    monkeypatch.setattr(server.shutil, "which", lambda name: None)
+    with pytest.raises(server.DirectoryPickerUnavailable):
+        server._picker_command("file")
+
+
+def test_pick_file_returns_none_on_cancel(monkeypatch, tmp_path):
+    monkeypatch.setattr(server.sys, "platform", "linux")
+    monkeypatch.setattr(server, "_picker_command", lambda kind="directory": ["fake-picker"])
+    monkeypatch.setattr(server, "_run_picker_command", lambda cmd: (1, "", ""))
+    assert server.pick_file() is None
+
+
+def test_pick_file_returns_selected_path(monkeypatch, tmp_path):
+    target = tmp_path / "mount.txt"
+    target.write_text("data")
+    monkeypatch.setattr(server.sys, "platform", "linux")
+    monkeypatch.setattr(server, "_picker_command", lambda kind="directory": ["fake-picker"])
+    monkeypatch.setattr(server, "_run_picker_command", lambda cmd: (0, str(target) + "\n", ""))
+    assert server.pick_file() == str(target)
+
+
+def test_pick_file_rejects_nonexistent_selection(monkeypatch, tmp_path):
+    monkeypatch.setattr(server.sys, "platform", "linux")
+    monkeypatch.setattr(server, "_picker_command", lambda kind="directory": ["fake-picker"])
+    monkeypatch.setattr(
+        server, "_run_picker_command", lambda cmd: (0, str(tmp_path / "nope.txt") + "\n", "")
+    )
+    with pytest.raises(RuntimeError, match="not a file"):
+        server.pick_file()
+
+
+def test_pick_file_rejects_directory_selection(monkeypatch, tmp_path):
+    monkeypatch.setattr(server.sys, "platform", "linux")
+    monkeypatch.setattr(server, "_picker_command", lambda kind="directory": ["fake-picker"])
+    monkeypatch.setattr(server, "_run_picker_command", lambda cmd: (0, str(tmp_path) + "\n", ""))
+    with pytest.raises(RuntimeError, match="not a file"):
+        server.pick_file()
+
+
+def test_pick_directory_still_rejects_file_selection(monkeypatch, tmp_path):
+    target = tmp_path / "mount.txt"
+    target.write_text("data")
+    monkeypatch.setattr(server.sys, "platform", "linux")
+    monkeypatch.setattr(server, "_picker_command", lambda kind="directory": ["fake-picker"])
+    monkeypatch.setattr(server, "_run_picker_command", lambda cmd: (0, str(target) + "\n", ""))
+    with pytest.raises(RuntimeError, match="not a directory"):
+        server.pick_directory()
+
+
+def test_pick_file_raises_on_picker_failure(monkeypatch):
+    monkeypatch.setattr(server.sys, "platform", "linux")
+    monkeypatch.setattr(server, "_picker_command", lambda kind="directory": ["fake-picker"])
+    monkeypatch.setattr(server, "_run_picker_command", lambda cmd: (2, "", "boom"))
+    with pytest.raises(RuntimeError, match="boom"):
+        server.pick_file()
 
 
 def test_output_buffer_is_bounded():
