@@ -635,13 +635,27 @@ def test_prompt_config_summary_uses_project_agent(tmp_path, monkeypatch):
     assert "api_key" not in summary
 
 
-def test_prompt_config_summary_without_project_uses_cwd(tmp_path, monkeypatch):
+def test_prompt_config_summary_without_project_uses_defaults_and_user_config(tmp_path, monkeypatch):
     config_home = tmp_path / "config-home"
     config_home.mkdir()
+    (config_home / "arkai.yaml").write_text("agent:\n  name: crush\n")
     monkeypatch.setattr(server.arkai_config.utils, "get_config_home", lambda: str(config_home))
 
     summary = server.prompt_config_summary(None)
     assert summary["project"] is None
+    assert summary["default_agent"] == "crush"
+    assert sorted(summary["valid_agents"]) == summary["valid_agents"]
+
+
+def test_config_summary_without_project_uses_defaults_and_user_config(tmp_path, monkeypatch):
+    config_home = tmp_path / "config-home"
+    config_home.mkdir()
+    (config_home / "arkai.yaml").write_text("agent:\n  name: crush\n")
+    monkeypatch.setattr(server.arkai_config.utils, "get_config_home", lambda: str(config_home))
+
+    summary = server.config_summary(None)
+    assert summary["project"] is None
+    assert summary["default_agent"] == "crush"
     assert sorted(summary["valid_agents"]) == summary["valid_agents"]
 
 

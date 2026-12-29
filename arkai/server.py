@@ -113,8 +113,12 @@ def _validate_project(project):
 
 
 def config_summary(project):
-    """Effective config summary for the new-session dialog (pure, no secrets)."""
-    resolved = _validate_project(project)
+    """Effective config summary for the new-session dialog (pure, no secrets).
+
+    Without a project, report the user configuration plus defaults (used to
+    populate the agent dropdown before a project path is entered).
+    """
+    resolved = _validate_project(project) if project else None
     cfg = arkai_config.load_config(project_dir=resolved)
     return {
         "project": resolved,
@@ -134,10 +138,7 @@ def config_summary(project):
 
 def prompt_config_summary(project=None):
     """Effective config summary for the new-prompt dialog (pure, no secrets)."""
-    if project:
-        resolved = _validate_project(project)
-    else:
-        resolved = "/tmp"
+    resolved = _validate_project(project) if project else None
     cfg = arkai_config.load_config(project_dir=resolved)
     return {
         "project": resolved if project else None,

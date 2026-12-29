@@ -154,10 +154,11 @@ def ingest_cli_options(subparsers: argparse._SubParsersAction) -> None:
     )
 
 
-def load_config(project_dir: str = ".") -> dict:
+def load_config(project_dir: str | None = ".") -> dict:
     """Load configuration from user and project, merge, return combined config.
 
-    Precedence: defaults < user config < project config
+    Precedence: defaults < user config < project config. If project_dir is None,
+    project configuration is ignored.
     """
     # Start with defaults (deep copy to prevent mutation of module-level DEFAULTS)
     config = copy.deepcopy(DEFAULTS)
@@ -169,10 +170,11 @@ def load_config(project_dir: str = ".") -> dict:
         config = utils.merge_configs(config, user_config)
 
     # Load project config if exists
-    project_config_path = os.path.join(project_dir, ".arkai.yaml")
-    if os.path.exists(project_config_path):
-        project_config = utils.load_yaml(project_config_path) or {}
-        config = utils.merge_configs(config, project_config)
+    if project_dir is not None:
+        project_config_path = os.path.join(project_dir, ".arkai.yaml")
+        if os.path.exists(project_config_path):
+            project_config = utils.load_yaml(project_config_path) or {}
+            config = utils.merge_configs(config, project_config)
 
     return config
 
