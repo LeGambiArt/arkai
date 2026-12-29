@@ -5,6 +5,10 @@ agent sessions. The GUI is served by a small HTTP server that ships with
 the `arkai` package; it binds to `127.0.0.1` only and is meant for use on
 your own machine.
 
+## Workspace
+
+The top bar shows the workspace name next to "Arkai GUI". Click it to rename the workspace; the dialog that opens lets you edit the name and saves it when you press Save. The name is shown in the top bar and in the browser tab title as "Arkai - <workspace>", and is remembered per browser in `localStorage`; it is not written to any configuration file.
+
 ## Theme
 
 The top bar has a theme toggle (moon = dark, sun = light, computer/monitor = auto) cycling three modes: dark (the default), light, and auto, which follows the operating system's `prefers-color-scheme`. The icon shows the selected mode, not the resolved palette. The choice is remembered per browser in `localStorage`; it is not written to any configuration file. Terminals and code-block highlighting in the prompt dialog follow the same theme.
