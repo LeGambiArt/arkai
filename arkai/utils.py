@@ -305,6 +305,29 @@ def expand_home_volume(volume: str) -> str:
     return f"{path}{separator}{flag}"
 
 
+def clean_volumes(volumes) -> list:
+    """Trim and validate a list of volume mount strings.
+
+    Returns the cleaned list (trimmed, non-empty entries, order preserved).
+    Raises ValueError with the validation message on bad input.
+    """
+    if volumes is None:
+        return []
+    if not isinstance(volumes, list):
+        raise ValueError("volumes must be a list of strings")
+    cleaned = []
+    for entry in volumes:
+        if not isinstance(entry, str):
+            raise ValueError(f"Volume entry must be a string, got {entry!r}")
+        entry = entry.strip()
+        if entry:
+            cleaned.append(entry)
+    error = validate_volumes(cleaned)
+    if error:
+        raise ValueError(error)
+    return cleaned
+
+
 def validate_volumes(volumes: list) -> str | None:
     """Validate a list of volume mount strings.
 

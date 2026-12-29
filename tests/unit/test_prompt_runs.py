@@ -135,6 +135,19 @@ def test_build_prompt_command_local_and_cloud_and_model():
     assert both[both.index("--model") + 1] == "gpt-x"
 
 
+def test_build_prompt_command_volumes_are_repeated_flags():
+    cmd = prompt_runs.build_prompt_command(
+        "opencode", "default", None, None, "hi", ["/data:ro", "~/logs"]
+    )
+    positions = [index for index, token in enumerate(cmd) if token == "--volume"]
+    assert [cmd[index + 1] for index in positions] == ["/data:ro", "~/logs"]
+
+
+def test_build_prompt_command_omits_volumes_when_empty():
+    cmd = prompt_runs.build_prompt_command("opencode", "default", None, None, "hi", [])
+    assert "--volume" not in cmd
+
+
 def test_build_prompt_command_fallback_to_python_m_arkai(monkeypatch):
     monkeypatch.setattr(prompt_runs.shutil, "which", lambda name: None)
     import sys as _sys
@@ -201,6 +214,28 @@ def test_create_trims_model_and_blank_model_becomes_none(fake_popen):
     run = mgr.create("", "opencode", "default", None, "   ", "hi")
     assert run.model is None
     wait_for_status(run)
+
+
+def test_create_rejects_invalid_volume(fake_popen):
+    mgr = make_manager()
+    with pytest.raises(ValueError, match="absolute"):
+        mgr.create("", "opencode", "default", None, None, "hi", volumes=["relative/path"])
+
+
+def test_create_rejects_non_list_volumes(fake_popen):
+    mgr = make_manager()
+    with pytest.raises(ValueError, match="list of strings"):
+        mgr.create("", "opencode", "default", None, None, "hi", volumes="/data:ro")
+
+
+def test_create_spawns_command_mounts_volumes(fake_popen):
+    mgr = make_manager()
+    run = mgr.create("", "opencode", "default", None, None, "hi", volumes=["/data:ro", "~/logs"])
+    wait_for_status(run)
+    cmd = fake_popen.instances[-1].cmd
+    positions = [index for index, token in enumerate(cmd) if token == "--volume"]
+    assert [cmd[index + 1] for index in positions] == ["/data:ro", "~/logs"]
+    assert run.volumes == ["/data:ro", "~/logs"]
 
 
 # ─────────────────────────── run lifecycle ───────────────────────────
