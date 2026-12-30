@@ -44,14 +44,21 @@ def _gui_server_instance(port: int | None) -> int:
     return running[0]
 
 
-def _gui_request(port: int, method: str, path: str, payload=None):
+# Default timeout for GUI requests. Session/prompt creation may legitimately
+# block on an interactive system keychain prompt, so those share a generous
+# read budget matching the server's own credential resolution cap.
+DEFAULT_TIMEOUT = 5
+CREDENTIAL_TIMEOUT = (5, 120)  # (connect, read) seconds
+
+
+def _gui_request(port: int, method: str, path: str, payload=None, timeout=DEFAULT_TIMEOUT):
     """Perform a JSON request against the local GUI server."""
     try:
         response = requests.request(
             method,
             f"http://127.0.0.1:{port}{path}",
             json=payload,
-            timeout=5,
+            timeout=timeout,
         )
     except requests.RequestException as exc:
         raise RuntimeError(f"failed to reach Arkai GUI server on port {port}: {exc}") from None
@@ -249,11 +256,15 @@ def cmd_gui_session(args: argparse.Namespace) -> None:
         payload["target"] = "cloud"
         payload["cloud_service"] = args.cloud
 
+    url = _workspace_url(port, workspace)
     try:
-        _gui_request(port, "POST", "/api/sessions", payload)
+        _gui_request(port, "POST", "/api/sessions", payload, timeout=CREDENTIAL_TIMEOUT)
     except RuntimeError as exc:
+        # The session may still have been created (e.g. the keychain prompt
+        # sat unanswered); hand the user the GUI link either way.
+        print(f"Arkai GUI: {url}")
         _die(str(exc))
-    _print_and_open(_workspace_url(port, workspace), args.no_browser)
+    _print_and_open(url, args.no_browser)
 
 
 def exec_cmd(args: argparse.Namespace) -> None:
