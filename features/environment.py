@@ -115,6 +115,12 @@ def _clean_patches(context):
         "fork_patch",
         "bindings_patch",
         "validate_patch",
+        "workspaces_list_patch",
+        "workspaces_ensure_patch",
+        "workspaces_open_patch",
+        "workspaces_find_token_patch",
+        "workspaces_find_name_patch",
+        "workspaces_rename_patch",
     ]
     for patch_name in patches_to_clean:
         if hasattr(context, patch_name):
@@ -303,11 +309,114 @@ def before_scenario(context, scenario):
     context.server_should_be_running = False
     context.server_port = 9995
     context.server_pid = 9996
-    context.server_token = "test-token-abc123"
     context.server_state = None
 
-    # Mock server.is_server_running with side_effect to read context state
+    # Mock the workspace registry with an in-memory token-keyed store so
+    # scenarios never touch the real registry file.
     from arkai import server as server_module
+    from arkai import workspaces as workspaces_module
+
+    token_counter = {"next": 0}
+
+    def mint():
+        token_counter["next"] += 1
+        return f"tok-{token_counter['next']:03d}"
+
+    def entry(name, token):
+        return {
+            "token": token,
+            "name": name,
+            "created_at": 1700000000.0,
+            "last_opened_at": 1700000000.0,
+        }
+
+    context.default_workspace_token = "tok-default"
+    context.workspace_session_counts = {}  # token -> running session count
+
+    # In-memory store: token -> current entry. The default ("tok-default")
+    # entry always exists. Scenario GUI mocks consume workspace_session_counts.
+    context.workspace_store = {
+        context.default_workspace_token: entry("Workspace", context.default_workspace_token)
+    }
+
+    def store_entries():
+        return sorted(
+            context.workspace_store.values(),
+            key=lambda item: (item["name"] != "Workspace", item["name"]),
+        )
+
+    def mock_list_workspaces():
+        return store_entries()
+
+    def mock_ensure_workspace(name):
+        normalized = workspaces_module.normalize_workspace(name)
+        for item in context.workspace_store.values():
+            if item["name"] == normalized:
+                return dict(item)
+        token = mint()
+        created = entry(normalized, token)
+        context.workspace_store[token] = created
+        return dict(created)
+
+    def mock_open_workspace(token):
+        token = workspaces_module.normalize_workspace_token(token)
+        found = context.workspace_store.get(token)
+        if found is None:
+            raise workspaces_module.WorkspaceNotFound("unknown workspace")
+        return dict(found)
+
+    def mock_find_by_token(token):
+        try:
+            return mock_open_workspace(token)
+        except (workspaces_module.WorkspaceNotFound, ValueError):
+            return None
+
+    def mock_find_by_name(name):
+        normalized = workspaces_module.normalize_workspace(name)
+        for item in context.workspace_store.values():
+            if item["name"] == normalized:
+                return dict(item)
+        return None
+
+    def mock_rename_workspace(token, new_name):
+        token = workspaces_module.normalize_workspace_token(token)
+        normalized = workspaces_module.normalize_workspace(new_name)
+        target = context.workspace_store.get(token)
+        if target is None:
+            raise workspaces_module.WorkspaceNotFound("unknown workspace")
+        if target["name"] != normalized:
+            for item in context.workspace_store.values():
+                if item["token"] != token and item["name"] == normalized:
+                    raise workspaces_module.WorkspaceConflict(
+                        f"workspace already exists: {normalized}"
+                    )
+            target["name"] = normalized
+        return dict(target)
+
+    context.workspaces_list_patch = patch.object(
+        workspaces_module, "list_workspaces", side_effect=mock_list_workspaces
+    )
+    context.workspaces_list_patch.start()
+    context.workspaces_ensure_patch = patch.object(
+        workspaces_module, "ensure_workspace", side_effect=mock_ensure_workspace
+    )
+    context.workspaces_ensure_patch.start()
+    context.workspaces_open_patch = patch.object(
+        workspaces_module, "open_workspace", side_effect=mock_open_workspace
+    )
+    context.workspaces_open_patch.start()
+    context.workspaces_find_token_patch = patch.object(
+        workspaces_module, "find_workspace_by_token", side_effect=mock_find_by_token
+    )
+    context.workspaces_find_token_patch.start()
+    context.workspaces_find_name_patch = patch.object(
+        workspaces_module, "find_workspace_by_name", side_effect=mock_find_by_name
+    )
+    context.workspaces_find_name_patch.start()
+    context.workspaces_rename_patch = patch.object(
+        workspaces_module, "rename_workspace", side_effect=mock_rename_workspace
+    )
+    context.workspaces_rename_patch.start()
 
     def mock_is_server_running(port):
         return context.server_should_be_running and port == context.server_port

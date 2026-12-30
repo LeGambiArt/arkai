@@ -53,6 +53,16 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .workspace-name:hover { border: none; background: radial-gradient(120% 180% at 50% 50%, rgba(179, 157, 247, 0.45), rgba(179, 157, 247, 0.18) 55%, transparent 78%); text-shadow: 0 0 8px rgba(179, 157, 247, 0.85), 0 0 22px rgba(179, 157, 247, 0.45); }
 :root[data-theme="light"] .workspace-name { background: radial-gradient(120% 180% at 50% 50%, rgba(130, 80, 223, 0.28), rgba(130, 80, 223, 0.1) 55%, transparent 75%); text-shadow: 0 0 8px rgba(130, 80, 223, 0.5), 0 0 16px rgba(130, 80, 223, 0.28); }
 :root[data-theme="light"] .workspace-name:hover { background: radial-gradient(120% 180% at 50% 50%, rgba(130, 80, 223, 0.36), rgba(130, 80, 223, 0.14) 55%, transparent 78%); text-shadow: 0 0 8px rgba(130, 80, 223, 0.62), 0 0 20px rgba(130, 80, 223, 0.36); }
+.workspace-new { width: 34px; height: 34px; padding: 0; display: inline-flex; align-items: center; justify-content: center;
+  cursor: pointer; border-radius: 7px; color: var(--accent-2); border: 1px solid var(--accent-2);
+  background: var(--surface-2); box-shadow: 0 1px 0 rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.06); }
+.workspace-new svg { width: 19px; height: 19px; stroke: currentColor; fill: none; stroke-width: 2;
+  stroke-linecap: round; stroke-linejoin: round; }
+.workspace-new:hover { border-color: var(--accent-2); background: var(--surface); color: var(--accent-2); transform: translateY(-1px); }
+.workspace-new:active { transform: translateY(0); background: color-mix(in srgb, var(--accent-2) 18%, var(--surface-2)); }
+.workspace-new:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
+:root[data-theme="light"] .workspace-new { color: var(--accent-2); box-shadow: 0 1px 0 rgba(27, 31, 36, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.7); }
+:root[data-theme="light"] .workspace-new:hover { color: var(--accent-2); }
 #new-prompt-btn { background: color-mix(in srgb, var(--accent-2) 22%, var(--surface-2));
   border-color: var(--accent-2); color: #fff; }
 #new-prompt-btn:hover { border-color: var(--accent-2); background: color-mix(in srgb, var(--accent-2) 30%, var(--surface-2)); }

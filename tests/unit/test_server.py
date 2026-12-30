@@ -2,11 +2,26 @@
 
 import json
 import os
+from email.message import Message
 
 import pytest
 
 import arkai.server as server
 import arkai.utils as utils
+import arkai.workspaces as workspaces
+
+
+def _headers_message(headers: dict | None) -> Message:
+    message = Message()
+    for name, value in (headers or {}).items():
+        message[name] = value
+    return message
+
+
+@pytest.fixture(autouse=True)
+def _isolated_workspace_registry(tmp_path, monkeypatch):
+    """Keep registry writes out of the real state directory."""
+    monkeypatch.setattr(workspaces.utils, "get_pid_dir", lambda: str(tmp_path))
 
 
 def test_session_child_env_light():
@@ -495,7 +510,10 @@ def test_pick_file_raises_on_picker_failure(monkeypatch):
 
 
 def test_output_buffer_is_bounded():
-    session = server.Session(project="/tmp", agent="opencode", name="", pid=-1, fd=-1)
+    entry = workspaces.ensure_workspace("Research")
+    session = server.Session(
+        project="/tmp", agent="opencode", name="", pid=-1, fd=-1, workspace=entry["token"]
+    )
     for i in range(2500):
         session.append_output(f"chunk-{i}")
     assert len(session.buffer) == 2000
@@ -781,3 +799,342 @@ def test_config_summary_without_project_uses_defaults_and_user_config(tmp_path, 
 def test_prompt_config_summary_rejects_missing_dir(tmp_path):
     with pytest.raises(ValueError):
         server.prompt_config_summary("/definitely/not/here-arkai-gui")
+
+
+# ---------- workspaces and launch payload ----------
+
+
+def test_handle_create_accepts_workspace_and_returns_it(monkeypatch):
+    captured = {}
+
+    class FakeSession:
+        def to_dict(self):
+            return {"id": "fake", "workspace": captured.get("workspace")}
+
+    def fake_create_session(project, agent, name="", **kw):
+        captured.update(kw)
+        return FakeSession()
+
+    monkeypatch.setattr(server.MANAGER, "create_session", fake_create_session)
+    handler, responses = _make_create_handler(
+        json.dumps({"project": "/tmp", "agent": "opencode", "workspace": "tok-abc123"}).encode()
+    )
+    handler._handle_create()
+
+    assert captured["workspace"] == "tok-abc123"
+    assert responses == [(201, {"id": "fake", "workspace": "tok-abc123"})]
+
+
+def test_handle_create_unknown_workspace_lists_names(tmp_path, monkeypatch):
+    monkeypatch.setattr(server.workspaces.utils, "get_pid_dir", lambda: str(tmp_path))
+    research = server.workspaces.ensure_workspace("Research")
+
+    handler, responses = _make_create_handler(
+        json.dumps({"project": "/tmp", "agent": "opencode", "workspace": "tok-missing"}).encode()
+    )
+    handler._handle_create()
+
+    assert responses[0][0] == 400
+    error = responses[0][1]["error"]
+    assert "unknown workspace" in error
+    assert "Research" in error
+    assert research["token"] not in error
+
+
+def test_handle_create_rejects_unknown_workspace_and_does_not_fork(tmp_path, monkeypatch):
+    monkeypatch.setattr(server.workspaces.utils, "get_pid_dir", lambda: str(tmp_path))
+    server.workspaces.ensure_workspace("Research")
+    monkeypatch.setattr(
+        server.os, "forkpty", lambda: (_ for _ in ()).throw(AssertionError("must not fork"))
+    )
+    handler, responses = _make_create_handler(
+        json.dumps(
+            {"project": str(tmp_path), "agent": "opencode", "workspace": "tok-nope"}
+        ).encode()
+    )
+    handler._handle_create()
+    assert responses[0][0] == 400
+
+
+@pytest.mark.parametrize(
+    "workspace, match",
+    [
+        (123, "workspace must be a string"),
+        ("", "workspace must be a nonempty string"),
+        ("bad\nname", "control characters"),
+        ("x" * 129, "at most 128 characters"),
+    ],
+)
+def test_handle_create_rejects_invalid_workspace(workspace, match):
+    handler, responses = _make_create_handler(
+        json.dumps({"project": "/tmp", "agent": "opencode", "workspace": workspace}).encode()
+    )
+    handler._handle_create()
+    assert responses[0][0] == 400
+    assert match in responses[0][1]["error"]
+
+
+def _make_workspace_handler(body: bytes | None = None, method: str = "POST"):
+    handler = server.Handler.__new__(server.Handler)
+    responses = []
+    handler._json = lambda code, payload: responses.append((code, payload))
+    handler._read_body = lambda limit=16 * 1024 * 1024: body
+    return handler, responses
+
+
+def _isolated_registry(tmp_path, monkeypatch):
+    monkeypatch.setattr(server.workspaces.utils, "get_pid_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(server.utils, "get_pid_dir", lambda: str(tmp_path))
+
+
+def test_workspaces_list_reports_running_sessions(tmp_path, monkeypatch):
+    _isolated_registry(tmp_path, monkeypatch)
+    research = server.workspaces.ensure_workspace("Research")
+    default = next(e for e in server.workspaces.list_workspaces() if e["name"] == "Workspace")
+    with server.MANAGER.lock:
+        running = server.Session.__new__(server.Session)
+        running.id = "s1"
+        running.status = "running"
+        running.workspace = research["token"]
+        server.MANAGER.sessions[running.id] = running
+    try:
+        handler, responses = _make_workspace_handler()
+        handler._handle_workspaces_list()
+    finally:
+        with server.MANAGER.lock:
+            server.MANAGER.sessions.pop("s1", None)
+
+    assert responses[0][0] == 200
+    by_name = {e["name"]: e for e in responses[0][1]["workspaces"]}
+    assert by_name["Research"]["sessions"] == 1
+    assert by_name["Research"]["token"] == research["token"]
+    assert by_name["Workspace"]["sessions"] == 0
+    assert by_name["Workspace"]["token"] == default["token"]
+
+
+def test_workspaces_open_creates_and_normalizes(tmp_path, monkeypatch):
+    _isolated_registry(tmp_path, monkeypatch)
+    handler, responses = _make_workspace_handler(json.dumps({"name": "  Research  "}).encode())
+    handler._handle_workspace_open()
+    assert responses[0][0] == 200
+    entry = responses[0][1]["workspace"]
+    assert entry["name"] == "Research"
+    assert entry["token"]
+    found = server.workspaces.find_workspace_by_token(entry["token"])
+    assert found is not None and found["name"] == "Research"
+
+
+def test_workspaces_open_existing_token_returns_same_workspace(tmp_path, monkeypatch):
+    _isolated_registry(tmp_path, monkeypatch)
+    created = server.workspaces.ensure_workspace("Research")
+    handler, responses = _make_workspace_handler(json.dumps({"token": created["token"]}).encode())
+    handler._handle_workspace_open()
+    assert responses[0][0] == 200
+    assert responses[0][1]["workspace"]["token"] == created["token"]
+
+
+def test_workspaces_open_unknown_token_is_404(tmp_path, monkeypatch):
+    _isolated_registry(tmp_path, monkeypatch)
+    handler, responses = _make_workspace_handler(json.dumps({"token": "tok-nope"}).encode())
+    handler._handle_workspace_open()
+    assert responses == [(404, {"error": "unknown workspace"})]
+
+
+def test_workspaces_open_default_when_body_empty(tmp_path, monkeypatch):
+    _isolated_registry(tmp_path, monkeypatch)
+    handler, responses = _make_workspace_handler(b"{}")
+    handler._handle_workspace_open()
+    assert responses[0][0] == 200
+    assert responses[0][1]["workspace"]["name"] == "Workspace"
+
+
+def test_workspaces_open_rejects_invalid_name(tmp_path, monkeypatch):
+    _isolated_registry(tmp_path, monkeypatch)
+    for body, match in [
+        ({}, None),  # empty body means "default workspace", allowed
+        ({"name": 42}, "workspace must be a string"),
+        ({"name": ""}, "nonempty string"),
+        ({"name": "x" * 81}, "at most 80"),
+        ({"name": "bad\nname"}, "control characters"),
+    ]:
+        if match is None:
+            continue
+        handler, responses = _make_workspace_handler(json.dumps(body).encode())
+        handler._handle_workspace_open()
+        assert responses[0][0] == 400
+        assert match in responses[0][1]["error"]
+
+
+def test_workspaces_open_registry_error_returns_500(tmp_path, monkeypatch):
+    _isolated_registry(tmp_path, monkeypatch)
+
+    def boom(name):
+        raise RuntimeError("invalid workspace registry /x: malformed YAML: nope")
+
+    monkeypatch.setattr(server.workspaces, "ensure_workspace", boom)
+    handler, responses = _make_workspace_handler(json.dumps({"name": "Research"}).encode())
+    handler._handle_workspace_open()
+    assert responses[0][0] == 500
+    assert "invalid workspace registry" in responses[0][1]["error"]
+
+
+def test_workspaces_rename_preserves_token_and_sessions_follow(tmp_path, monkeypatch):
+    _isolated_registry(tmp_path, monkeypatch)
+    entry = server.workspaces.ensure_workspace("Research")
+    handler, responses = _make_workspace_handler(
+        json.dumps({"token": entry["token"], "name": "Studies"}).encode()
+    )
+    handler._handle_workspace_update()
+    assert responses[0][0] == 200
+    assert responses[0][1]["workspace"]["token"] == entry["token"]
+    assert responses[0][1]["workspace"]["name"] == "Studies"
+    found = server.workspaces.find_workspace_by_token(entry["token"])
+    assert found is not None and found["name"] == "Studies"
+
+
+def test_workspaces_rename_unknown_token_is_404(tmp_path, monkeypatch):
+    _isolated_registry(tmp_path, monkeypatch)
+    handler, responses = _make_workspace_handler(
+        json.dumps({"token": "tok-nope", "name": "Studies"}).encode()
+    )
+    handler._handle_workspace_update()
+    assert responses == [(404, {"error": "unknown workspace"})]
+
+
+def test_workspaces_rename_conflict_is_409(tmp_path, monkeypatch):
+    _isolated_registry(tmp_path, monkeypatch)
+    server.workspaces.ensure_workspace("Research")
+    personal = server.workspaces.ensure_workspace("Personal")
+    handler, responses = _make_workspace_handler(
+        json.dumps({"token": personal["token"], "name": "Research"}).encode()
+    )
+    handler._handle_workspace_update()
+    assert responses[0][0] == 409
+    assert "already exists" in responses[0][1]["error"]
+
+
+def test_workspaces_rename_rejects_missing_fields(tmp_path, monkeypatch):
+    _isolated_registry(tmp_path, monkeypatch)
+    for body, match in [
+        ({}, "workspace token must be a string"),
+        ({"token": 1}, "workspace token must be a string"),
+        ({"token": "tok-abc"}, "workspace must be a string"),
+        ({"name": "x"}, "workspace token must be a string"),
+    ]:
+        handler, responses = _make_workspace_handler(json.dumps(body).encode())
+        handler._handle_workspace_update()
+        assert responses[0][0] == 400
+        assert match in responses[0][1]["error"]
+
+
+def test_create_session_registers_workspace_before_fork(tmp_path, monkeypatch):
+    order = []
+
+    class FakeThread:
+        def start(self):
+            pass
+
+    def tracked_forkpty():
+        order.append(("forkpty", None))
+        return (4246, 95)
+
+    monkeypatch.setattr(server.os, "forkpty", tracked_forkpty)
+    monkeypatch.setattr(server, "set_winsize", lambda fd, cols, rows: None)
+    monkeypatch.setattr(server.shutil, "which", lambda name: None)
+    monkeypatch.setattr(server, "_session_credential_bindings", lambda project: {})
+    monkeypatch.setattr(server.threading, "Thread", lambda *a, **k: FakeThread())
+    research = server.workspaces.ensure_workspace("Research")
+
+    mgr = server.SessionManager()
+    session = mgr.create_session(
+        project=str(tmp_path), agent="opencode", workspace=research["token"]
+    )
+
+    assert order == [("forkpty", None)]
+    assert session.workspace == research["token"]
+    assert session.to_dict()["workspace"] == research["token"]
+    assert session.to_dict()["workspace_name"] == "Research"
+
+
+# ---------- loopback guard and root redirect ----------
+
+
+def _guarded_handler(headers: dict | None = None):
+    handler = server.Handler.__new__(server.Handler)
+    responses = []
+
+    def _json(code, payload):
+        responses.append((code, payload))
+
+    def _forbidden():
+        responses.append((403, {"error": "forbidden: loopback access only"}))
+
+    handler._json = _json
+    handler._forbidden = _forbidden
+    handler.headers = _headers_message(headers)
+    return handler, responses
+
+
+def test_is_loopback_hostname_accepts_loopback():
+    for host in ["127.0.0.1", "127.1.2.3", "[::1]", "::1", "localhost", "localhost.", "LOCALHOST"]:
+        assert server._is_loopback_hostname(host) is True
+
+
+def test_is_loopback_hostname_rejects_others():
+    for host in ["example.com", "0.0.0.0", "192.168.1.1", "[::ffff:127.0.0.1]x", "", None, 123]:
+        assert server._is_loopback_hostname(host) is False
+
+
+def test_urlsplit_hostname_handles_host_header_forms():
+    assert server.urlsplit_hostname("127.0.0.1:8765") == "127.0.0.1"
+    assert server.urlsplit_hostname("localhost") == "localhost"
+    assert server.urlsplit_hostname("[::1]:8765") == "[::1]"
+    assert server.urlsplit_hostname("http://127.0.0.1:8765/") == "127.0.0.1"
+    assert server.urlsplit_hostname("") is None
+
+
+def test_allowed_accepts_loopback_requests():
+    handler, _ = _guarded_handler({"Host": "127.0.0.1:8765"})
+    assert handler._allowed() is True
+    handler, _ = _guarded_handler({"Host": "localhost:8765", "Origin": "http://localhost:8765"})
+    assert handler._allowed() is True
+    handler, _ = _guarded_handler({})  # no Host header: permitted (HTTP/1.0)
+    assert handler._allowed() is True
+
+
+def test_allowed_rejects_non_loopback_host():
+    handler, _ = _guarded_handler({"Host": "evil.example.com"})
+    assert handler._allowed() is False
+
+
+def test_allowed_rejects_non_loopback_origin():
+    handler, _ = _guarded_handler({"Host": "127.0.0.1:8765", "Origin": "http://evil.example.com"})
+    assert handler._allowed() is False
+    handler, _ = _guarded_handler(
+        {"Host": "127.0.0.1:8765", "Referer": "http://evil.example.com/x"}
+    )
+    assert handler._allowed() is False
+
+
+def _root_handler(query_path: str, headers: dict | None = None):
+    handler = server.Handler.__new__(server.Handler)
+    responses = []
+    handler._json = lambda code, payload: responses.append((code, payload))
+    handler._static = lambda rel: responses.append((200, {"static": rel}))
+    handler._redirect_default_workspace = lambda: responses.append((302, {"Location": "default"}))
+    handler._allowed = lambda: True
+    handler.headers = _headers_message(headers)
+    handler.path = query_path
+    return handler, responses
+
+
+def test_do_get_root_redirects_to_default_workspace():
+    handler, responses = _root_handler("/")
+    handler.do_GET()
+    assert responses == [(302, {"Location": "default"})]
+
+
+def test_do_get_root_with_workspace_serves_index():
+    handler, responses = _root_handler("/?workspace=tok-abc")
+    handler.do_GET()
+    assert responses == [(200, {"static": "index.html"})]

@@ -1,8 +1,7 @@
 /* Arkai GUI frontend */
 'use strict';
 
-const token = new URLSearchParams(location.search).get('token') || '';
-history.replaceState(null, '', location.pathname);
+const params = new URLSearchParams(location.search);
 
 const tilesEl = document.getElementById('tiles');
 const connEl = document.getElementById('conn');
@@ -39,49 +38,152 @@ const tileTemplate = document.getElementById('tile-template');
 const sessions = new Map(); // id -> {tile, term, fitAddon, eventSource, status}
 const dockState = new Map(); // sessionId -> 'left' | 'right' | 'top' | 'bottom'; insertion order = dock order per edge
 let activeId = null;
-/* ---------- workspace name (persisted per browser) ---------- */
-const WORKSPACE_KEY = 'arkai-gui-workspace';
-const WORKSPACE_DEFAULT = 'Workspace';
+/* ---------- workspace (URL-scoped by token; server registry is authoritative) ---------- */
+const workspaceFromUrl = params.get('workspace') || '';
 const WORKSPACE_MAX_LENGTH = 80;
 const workspaceNameEl = document.getElementById('workspace-name');
+const workspaceNewBtn = document.getElementById('workspace-new');
 const workspaceDialog = document.getElementById('workspace-dialog');
 const workspaceForm = document.getElementById('workspace-form');
 const workspaceInput = document.getElementById('workspace-input');
 const workspaceCancelBtn = document.getElementById('workspace-cancel');
+const workspaceNewDialog = document.getElementById('workspace-new-dialog');
+const workspaceNewForm = document.getElementById('workspace-new-form');
+const workspaceNewInput = document.getElementById('workspace-new-input');
+const workspaceNewCancelBtn = document.getElementById('workspace-new-cancel');
 
-function getWorkspaceName() {
-  try {
-    const name = localStorage.getItem(WORKSPACE_KEY);
-    if (name && name.trim()) return name.trim().slice(0, WORKSPACE_MAX_LENGTH);
-  } catch (e) { /* storage blocked: keep default */ }
-  return WORKSPACE_DEFAULT;
+function sanitizeWorkspace(value) {
+  if (typeof value !== 'string') return null;
+  const name = value.trim();
+  if (!name || name.length > WORKSPACE_MAX_LENGTH) return null;
+  for (const ch of name) {
+    const code = ch.codePointAt(0);
+    if (code < 32 || code === 127) return null;
+  }
+  return name;
 }
-function applyWorkspace(name) {
-  const workspace = name.trim().slice(0, WORKSPACE_MAX_LENGTH) || WORKSPACE_DEFAULT;
-  workspaceNameEl.textContent = workspace;
-  workspaceNameEl.title = `Workspace: ${workspace} — click to edit`;
-  workspaceNameEl.setAttribute('aria-label', `Workspace: ${workspace}. Activate to edit workspace name.`);
-  document.title = `Arkai - ${workspace}`;
-  return workspace;
+
+let currentWorkspaceToken = '';
+let currentWorkspaceName = 'Workspace';
+
+function renderWorkspace() {
+  workspaceNameEl.textContent = currentWorkspaceName;
+  workspaceNameEl.title = `Workspace: ${currentWorkspaceName} — click to rename`;
+  workspaceNameEl.setAttribute(
+    'aria-label',
+    `Workspace: ${currentWorkspaceName}. Activate to rename workspace.`,
+  );
+  document.title = `Arkai - ${currentWorkspaceName}`;
 }
-function saveWorkspace(name) {
-  const workspace = applyWorkspace(name);
-  try { localStorage.setItem(WORKSPACE_KEY, workspace); } catch (e) { /* keep in-memory */ }
+function workspaceUrl(workspaceToken) {
+  const url = new URL(location.pathname, location.origin);
+  url.search = '';
+  url.searchParams.set('workspace', workspaceToken);
+  return url.toString();
 }
 workspaceNameEl.addEventListener('click', () => {
-  workspaceInput.value = getWorkspaceName();
+  workspaceInput.value = currentWorkspaceName;
   workspaceDialog.showModal();
   workspaceInput.focus();
   workspaceInput.select();
 });
 workspaceCancelBtn.addEventListener('click', () => workspaceDialog.close());
-workspaceForm.addEventListener('submit', (ev) => {
+workspaceForm.addEventListener('submit', async (ev) => {
   ev.preventDefault();
-  if (!workspaceInput.value.trim()) { workspaceInput.focus(); return; }
-  saveWorkspace(workspaceInput.value);
-  workspaceDialog.close();
+  const requested = sanitizeWorkspace(workspaceInput.value);
+  if (!requested) { workspaceInput.focus(); return; }
+  if (requested === currentWorkspaceName) { workspaceDialog.close(); return; }
+  try {
+    const { res, body } = await fetchJSON('/api/workspaces', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: currentWorkspaceToken, name: requested }),
+    });
+    if (!res.ok) {
+      showToast((body && body.error) || 'Could not rename workspace', { type: 'error' });
+      if (res.status === 404) { location.reload(); }
+      return;
+    }
+    currentWorkspaceName = (body && body.workspace && body.workspace.name) || requested;
+    renderWorkspace();
+    workspaceDialog.close();
+  } catch (err) {
+    showToast(`Could not rename workspace: ${err}`, { type: 'error' });
+  }
 });
-applyWorkspace(getWorkspaceName());
+workspaceNewBtn.addEventListener('click', () => {
+  workspaceNewInput.value = '';
+  workspaceNewDialog.showModal();
+  workspaceNewInput.focus();
+});
+workspaceNewCancelBtn.addEventListener('click', () => workspaceNewDialog.close());
+workspaceNewForm.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const requested = sanitizeWorkspace(workspaceNewInput.value);
+  if (!requested) { workspaceNewInput.focus(); return; }
+  try {
+    const { res, body } = await fetchJSON('/api/workspaces', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: requested }),
+    });
+    if (!res.ok) {
+      showToast((body && body.error) || 'Could not create workspace', { type: 'error' });
+      return;
+    }
+    const created = body && body.workspace;
+    if (!created || typeof created.token !== 'string') { showToast('Invalid response from the server', { type: 'error' }); return; }
+    workspaceNewDialog.close();
+    // noopener makes window.open return null even on success; the handle is not usable.
+    window.open(workspaceUrl(created.token), '_blank', 'noopener');
+  } catch (err) {
+    showToast(`Could not create workspace: ${err}`, { type: 'error' });
+  }
+});
+
+// The URL parameter is the only source; the server registry is authoritative.
+// No URL token: open (creating if needed) the default workspace.
+async function bootstrapWorkspace() {
+  let entry = null;
+  if (workspaceFromUrl) {
+    try {
+      const { res, body } = await fetchJSON('/api/workspaces', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: workspaceFromUrl }),
+      });
+      if (res.ok && body && body.workspace) {
+        entry = body.workspace;
+      } else if (res.status === 404) {
+        showToast('Workspace not found; opened the default workspace');
+      } else {
+        showToast((body && body.error) || 'Could not open workspace', { type: 'error' });
+      }
+    } catch (err) {
+      showToast(`Could not open workspace: ${err}`, { type: 'error' });
+    }
+  }
+  if (!entry) {
+    try {
+      const { res, body } = await fetchJSON('/api/workspaces', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      if (res.ok && body && body.workspace) entry = body.workspace;
+      else showToast((body && body.error) || 'Could not open workspace', { type: 'error' });
+    } catch (err) {
+      showToast(`Could not open workspace: ${err}`, { type: 'error' });
+    }
+  }
+  if (entry) { currentWorkspaceToken = entry.token; currentWorkspaceName = entry.name; }
+  if (workspaceFromUrl && workspaceFromUrl !== currentWorkspaceToken) {
+    const url = new URL(location.pathname, location.origin);
+    url.searchParams.set('workspace', currentWorkspaceToken);
+    history.replaceState(null, '', url.pathname + url.search);
+  }
+  renderWorkspace();
+}
 
 /* ---------- theme (dark / light / auto) ---------- */
 const THEME_KEY = 'arkai-gui-theme';
@@ -209,7 +311,7 @@ function navigateToTile(key) {
   const center = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
   const dx = center.x - lastPointerPos.x;
   const dy = center.y - lastPointerPos.y;
-  fetch(api('/api/mouse/warp'), {
+  fetch('/api/mouse/warp', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ dx, dy, scale: window.devicePixelRatio || 1 }),
@@ -367,13 +469,8 @@ window.addEventListener('keydown', (e) => {
   navigateToTile(e.key);
 });
 
-function api(path) {
-  const sep = path.includes('?') ? '&' : '?';
-  return `${path}${sep}token=${encodeURIComponent(token)}`;
-}
-
 async function fetchJSON(path, options) {
-  const res = await fetch(api(path), options);
+  const res = await fetch(path, options);
   let body = null;
   try { body = await res.json(); } catch (_) { /* no body */ }
   return { res, body };
@@ -813,6 +910,7 @@ nameInput.addEventListener('input', () => {
 form.addEventListener('submit', async (ev) => {
   ev.preventDefault();
   if (!configOk) return;
+  if (!currentWorkspaceToken) { showToast('Workspace is not ready yet; try again in a moment', { type: 'error' }); return; }
   if (!sessionVolumes.refresh()) { nsVolumeEls.error.scrollIntoView({ block: 'nearest' }); return; }
   startBtn.disabled = true;
   const project = projectInput.value.trim();
@@ -823,7 +921,7 @@ form.addEventListener('submit', async (ev) => {
   // fitted size instead of a server-side default it has to correct later.
   const prepared = prepareTile(project, agent, name);
   try {
-    const payload = { project, agent, name, theme: resolveTheme(getThemeMode()) };
+    const payload = { project, agent, name, theme: resolveTheme(getThemeMode()), workspace: currentWorkspaceToken };
     if (volumes.length) payload.volumes = volumes;
     if (resetInput.checked && !name) payload.reset_session = true;
     if (prepared.cols !== null && prepared.rows !== null) {
@@ -954,7 +1052,7 @@ function removePromptRunButton(id) {
 
 function watchPromptRun(entry) {
   if (promptWatchers.has(entry.id)) return;
-  const es = new EventSource(api(`/api/prompts/${entry.id}/events`));
+  const es = new EventSource(`/api/prompts/${entry.id}/events`);
   promptWatchers.set(entry.id, es);
   es.addEventListener('exit', (e) => {
     let code = null;
@@ -1251,7 +1349,7 @@ async function openPromptOutput(id) {
   promptTerm.loadAddon(promptFitAddon);
   promptTerm.open(pdTerm);
   requestAnimationFrame(() => { try { promptFitAddon.fit(); } catch (_) { /* not laid out yet */ } });
-  const es = new EventSource(api(`/api/prompts/${id}/events`));
+  const es = new EventSource(`/api/prompts/${id}/events`);
   promptEventSource = es;
   es.addEventListener('output', (e) => {
     try { promptTerm.write(JSON.parse(e.data).data); } catch (_) { /* ignore malformed frame */ }
@@ -1318,7 +1416,7 @@ pdDismiss.addEventListener('click', async () => {
     if (!confirm(`Stop the running prompt '${label}'?`)) return;
   }
   try {
-    await fetch(api(`/api/prompts/${id}/close`), { method: 'POST' });
+    await fetch(`/api/prompts/${id}/close`, { method: 'POST' });
   } catch (_) { /* server unreachable — button is removed regardless */ }
   removePromptRunButton(id);
   promptDialog.close();
@@ -1371,7 +1469,7 @@ function setStatus(entry, status) {
 // Send raw bytes to a session PTY; shared by onData and the Shift+Enter path.
 function postSessionInput(id, data) {
   if (!id) return Promise.resolve(false);
-  return fetch(api(`/api/sessions/${id}/input`), { method: 'POST', body: data })
+  return fetch(`/api/sessions/${id}/input`, { method: 'POST', body: data })
     .then(() => true)
     .catch(() => { setConn(false); return false; });
 }
@@ -1450,7 +1548,7 @@ function createTile(session) {
   sessions.set(session.id, entry);
   if (activeId === null) setActive(session.id); else tile.classList.remove('active');
 
-  const es = new EventSource(api(`/api/sessions/${session.id}/events`));
+  const es = new EventSource(`/api/sessions/${session.id}/events`);
   entry.eventSource = es;
   es.addEventListener('output', (e) => {
     try { term.write(JSON.parse(e.data).data); } catch (_) { /* ignore malformed frame */ }
@@ -1476,7 +1574,7 @@ function createTile(session) {
     if (term.cols !== entry.lastCols || term.rows !== entry.lastRows) {
       entry.lastCols = term.cols;
       entry.lastRows = term.rows;
-      fetch(api(`/api/sessions/${session.id}/resize`), {
+      fetch(`/api/sessions/${session.id}/resize`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ cols: term.cols, rows: term.rows }),
@@ -1494,7 +1592,7 @@ function createTile(session) {
   tile.querySelector('.tile-close').addEventListener('click', async () => {
     let closed = false;
     try {
-      const res = await fetch(api(`/api/sessions/${session.id}/close`), { method: 'POST' });
+      const res = await fetch(`/api/sessions/${session.id}/close`, { method: 'POST' });
       closed = res.ok;
     } catch (_) { /* server unreachable */ }
     if (!closed) {
@@ -1514,6 +1612,7 @@ async function restoreSessions() {
     if (!res.ok) return;
     for (const s of body.sessions) {
       if (s.status !== 'running') continue; // terminated sessions leave no tile behind
+      if (s.workspace !== currentWorkspaceToken) continue;
       if (!sessions.has(s.id)) {
         createTile(s);
       } else {
@@ -1524,8 +1623,8 @@ async function restoreSessions() {
   } catch (_) { /* ignore */ }
 }
 
+bootstrapWorkspace().then(() => { restoreSessions(); });
 pollHealth();
-restoreSessions();
 restorePromptRuns();
 
 /* ---------- settings (global configuration) ---------- */
@@ -2078,7 +2177,6 @@ function renderScalarField(field, parent) {
     hint.textContent = 'Cached keys live in memory for this server process only';
   }
   if (field.widget === 'text' && field.kind === 'url') hint.textContent = 'https endpoint; credentials, query and fragment are rejected';
-  if (field.key === 'server.token') hint.textContent = 'letters, digits and . _ ~ - only; empty clears the pinned token';
   parent.append(row);
   return control;
 }
@@ -2723,7 +2821,7 @@ function renderSettingsDialog() {
 
 async function apiCall(path, options) {
   options = options || {};
-  const res = await fetch(api(path), options);
+  const res = await fetch(path, options);
   let body = null;
   try { body = await res.json(); } catch (_) { /* no body */ }
   return { res, body };
@@ -2954,11 +3052,6 @@ function validateControl(field, ctrl, key, row) {
     if (!Array.isArray(raw)) return 'must be a list of strings';
     if (raw.some(v => typeof v !== 'string' || !v.trim())) return 'entries must be non-empty strings';
     return null;
-  }
-  if (key === 'server.token') {
-    const v = ctrl.value.trim();
-    if (v === '') return null;
-    return /^[A-Za-z0-9._~-]+$/.test(v) ? null : 'must contain only [A-Za-z0-9._~-] characters';
   }
   return null;
 }
