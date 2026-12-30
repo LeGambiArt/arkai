@@ -87,8 +87,20 @@ def _workspace_view(token: str) -> dict:
 
 
 class Session:
-    def __init__(self, project, agent, name, pid, fd, workspace: str):
+    def __init__(
+        self,
+        project,
+        agent,
+        name,
+        pid,
+        fd,
+        workspace: str,
+        kind: str = "agent",
+        parent_id: str | None = None,
+    ):
         self.id = uuid.uuid4().hex
+        self.kind = kind
+        self.parent_id = parent_id
         self.project = project
         self.agent = agent
         self.name = name
@@ -120,6 +132,8 @@ class Session:
         view = _workspace_view(self.workspace)
         return {
             "id": self.id,
+            "kind": self.kind,
+            "parent_id": self.parent_id,
             "project": self.project,
             "agent": self.agent,
             "name": self.name,
@@ -299,7 +313,7 @@ class SessionManager:
         counts: dict[str, int] = {}
         with self.lock:
             for session in self.sessions.values():
-                if session.status != "running":
+                if session.status != "running" or session.kind != "agent":
                     continue
                 counts[session.workspace] = counts.get(session.workspace, 0) + 1
         return counts
@@ -358,13 +372,20 @@ class SessionManager:
         )
 
         credential_env = _session_credential_bindings(resolved)
+        env = _session_child_env(os.environ, credential_env, theme)
+        return self._spawn(
+            resolved, cmd, env, winsize, workspace_token, kind="agent", agent=agent, name=name or ""
+        )
 
+    def _spawn(
+        self, project, cmd, env, winsize, workspace_token, *, kind, agent, name, parent_id=None
+    ):
+        """Fork `cmd` under a PTY and register it as a session of `kind`."""
         pid, fd = os.forkpty()
         if pid == 0:
             try:
-                os.chdir(resolved)
-                env = _session_child_env(os.environ, credential_env, theme)
-                # Set the winsize in the child before exec: the agent reads it
+                os.chdir(project)
+                # Set the winsize in the child before exec: an agent reads it
                 # at startup, before any parent-side resize can arrive.
                 parent_cols, parent_rows = winsize
                 set_winsize(0, parent_cols, parent_rows)
@@ -372,7 +393,9 @@ class SessionManager:
             except BaseException:
                 os._exit(127)
 
-        session = Session(resolved, agent, name or "", pid, fd, workspace=workspace_token)
+        session = Session(
+            project, agent, name, pid, fd, workspace=workspace_token, kind=kind, parent_id=parent_id
+        )
         set_winsize(fd, winsize[0], winsize[1])
         with self.lock:
             self.sessions[session.id] = session
@@ -383,6 +406,43 @@ class SessionManager:
             name=f"arkai-gui-read-{session.id[:8]}",
         ).start()
         return session
+
+    def create_terminal(self, parent_id, cols=None, rows=None):
+        """Open a login shell in the project directory of agent session `parent_id`.
+
+        The terminal is tracked as a session of kind "terminal" linked to the
+        parent; it is closed together with it and is not counted as a session.
+        """
+        parent = self.get(parent_id)
+        if parent is None or parent.kind != "agent":
+            raise ValueError("terminals can only be opened from an agent session")
+        if parent.status != "running":
+            raise ValueError(f"session {parent_id} is not running")
+        if cols is None and rows is None:
+            winsize = (120, 30)
+        else:
+            if cols is None or rows is None:
+                raise ValueError("cols and rows must be provided together")
+            cols, rows = int(cols), int(rows)
+            if not (2 <= cols <= 500 and 2 <= rows <= 200):
+                raise ValueError("cols must be 2..500 and rows 2..200")
+            winsize = (cols, rows)
+
+        shell = os.environ.get("SHELL") or "/bin/sh"
+        cmd = [shell, "-l"]
+        env = _session_child_env(os.environ, None, None)
+        shell_name = os.path.basename(shell) or shell
+        return self._spawn(
+            parent.project,
+            cmd,
+            env,
+            winsize,
+            parent.workspace,
+            kind="terminal",
+            agent=shell_name,
+            name="",
+            parent_id=parent.id,
+        )
 
     def _read_loop(self, session):
         fd = session.fd
@@ -442,6 +502,20 @@ class SessionManager:
                 q.put_nowait(None)
             except Exception:
                 pass
+        # Terminals attached to this session go down with it: an exited agent
+        # leaves no tiles behind, and a running shell without a UI is a leak.
+        if session.kind == "agent":
+            with self.lock:
+                children = [
+                    s.id
+                    for s in self.sessions.values()
+                    if s.parent_id == session.id and s.status == "running"
+                ]
+            for child_id in children:
+                try:
+                    self.close(child_id)
+                except Exception:
+                    pass
         try:
             os.close(session.fd)
         except OSError:
@@ -484,6 +558,12 @@ class SessionManager:
                 return 204
             session.status = "closed"
 
+        # Interactive shells ignore SIGTERM (POSIX: interactive bash/zsh do not
+        # terminate on it), so a terminal pane would always burn the full
+        # CLOSE_TIMEOUT_SECONDS before SIGKILL. SIGHUP is the terminal-hangup
+        # signal login shells honor, which lets them exit immediately.
+        first_signal = signal.SIGHUP if session.kind == "terminal" else signal.SIGTERM
+
         def sig(sig_num):
             try:
                 os.killpg(session.pid, sig_num)
@@ -502,7 +582,7 @@ class SessionManager:
                 time.sleep(0.05)
             return False
 
-        sig(signal.SIGTERM)
+        sig(first_signal)
         if not wait_finalized(CLOSE_TIMEOUT_SECONDS):
             sig(signal.SIGKILL)
             if not wait_finalized(2.0):
@@ -696,7 +776,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._redirect_default_workspace()
         if path == "/api/health":
             with MANAGER.lock:
-                count = len(MANAGER.sessions)
+                count = sum(1 for s in MANAGER.sessions.values() if s.kind == "agent")
             return self._json(200, {"ok": True, "sessions": count})
         if path == "/api/config":
             return self._handle_config()
@@ -978,6 +1058,31 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(400, {"error": "invalid JSON body"})
         if not isinstance(payload, dict):
             return self._json(400, {"error": "expected JSON object"})
+        cols, rows = payload.get("cols"), payload.get("rows")
+        try:
+            if cols is not None:
+                cols = int(cols)
+            if rows is not None:
+                rows = int(rows)
+        except (TypeError, ValueError):
+            return self._json(400, {"error": "cols and rows must be integers"})
+
+        if payload.get("kind") == "terminal":
+            if "agent" in payload or "project" in payload or "name" in payload:
+                return self._json(
+                    400, {"error": "terminal sessions take no project, agent, or name"}
+                )
+            parent_id = payload.get("parent")
+            if not isinstance(parent_id, str) or not parent_id:
+                return self._json(400, {"error": "parent must be a session id"})
+            try:
+                session = MANAGER.create_terminal(parent_id, cols=cols, rows=rows)
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)})
+            except Exception as exc:
+                return self._json(500, {"error": f"failed to start terminal: {exc}"})
+            return self._json(201, session.to_dict())
+
         project = payload.get("project", "")
         agent = payload.get("agent", "")
         name = payload.get("name", "") or ""
@@ -1010,14 +1115,6 @@ class Handler(BaseHTTPRequestHandler):
         volumes = payload.get("volumes")
         if volumes is not None and not isinstance(volumes, list):
             return self._json(400, {"error": "volumes must be a list of strings"})
-        cols, rows = payload.get("cols"), payload.get("rows")
-        try:
-            if cols is not None:
-                cols = int(cols)
-            if rows is not None:
-                rows = int(rows)
-        except (TypeError, ValueError):
-            return self._json(400, {"error": "cols and rows must be integers"})
         try:
             session = MANAGER.create_session(
                 project,
