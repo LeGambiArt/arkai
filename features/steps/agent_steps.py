@@ -1240,6 +1240,8 @@ def step_run_agent_tty_resetting_directory_session(context, flags):
         context.glob_patch,
         context.listdir_patch,
         context.remove_patch,
+        context.isdir_patch,
+        context.path_resolve_patch,
     ]
     for filesystem_patch in filesystem_patches:
         filesystem_patch.stop()
@@ -1310,6 +1312,8 @@ def step_run_omp_with_removed_cache(context):
         context.glob_patch,
         context.listdir_patch,
         context.remove_patch,
+        context.isdir_patch,
+        context.path_resolve_patch,
     ]
     for filesystem_patch in filesystem_patches:
         filesystem_patch.stop()
@@ -1381,6 +1385,8 @@ def step_run_opencode_without_managed_install(context):
         context.glob_patch,
         context.listdir_patch,
         context.remove_patch,
+        context.isdir_patch,
+        context.path_resolve_patch,
     ]
     for filesystem_patch in filesystem_patches:
         filesystem_patch.stop()
@@ -1476,6 +1482,8 @@ def step_run_opencode_against_empty_db(context):
         context.glob_patch,
         context.listdir_patch,
         context.remove_patch,
+        context.isdir_patch,
+        context.path_resolve_patch,
     ]
     for filesystem_patch in filesystem_patches:
         filesystem_patch.stop()

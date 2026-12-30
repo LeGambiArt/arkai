@@ -106,6 +106,7 @@ def _clean_patches(context):
         "makedirs_patch",
         "mkdir_patch",
         "path_mkdir_patch",
+        "path_resolve_patch",
         "remove_patch",
         "glob_patch",
         "listdir_patch",
@@ -254,6 +255,21 @@ def before_scenario(context, scenario):
     context.remove_patch = patch.object(os, "remove", side_effect=mock_remove)
     context.remove_patch.start()
 
+    # Mock Path.resolve to perform pure lexical normalization. The real
+    # implementation rewrites symlinked prefixes using the host (e.g. the
+    # macOS /home firmlink), which made the same scenario pass or fail
+    # depending on the machine. Synthetic fixture paths never touch the host;
+    # existing_files is the only source of truth. `strict` is unused here.
+    def mock_resolve(self, *args, **kwargs):
+        raw = str(self)
+        if not os.path.isabs(raw):
+            # Synthetic cwd mirrors the mocked HOME; never consults the host.
+            raw = os.path.join("/Home/User", raw)
+        return Path(os.path.normpath(raw))
+
+    context.path_resolve_patch = patch.object(Path, "resolve", mock_resolve)
+    context.path_resolve_patch.start()
+
     # Mock Path.glob to return files from existing_files matching the pattern
     def mock_glob(self, pattern):
         dir_path = str(self)
@@ -269,16 +285,12 @@ def before_scenario(context, scenario):
 
     # Mock os.path.isdir to recognize mocked directories. Behave's filesystem
     # mocks prevent real directory creation, so a scenario that declares an
-    # existing skills directory registers it in context.existing_files with a
-    # trailing separator (see the "a skills directory ..." step). Anything not
-    # registered falls back to the real check.
-    _real_isdir = os.path.isdir
-
+    # existing directory registers it in context.existing_files with a
+    # trailing separator (see the "a skills directory ..." step). Nothing
+    # falls back to the host: unregistered paths do not exist.
     def mock_isdir(path):
         path_str = str(path)
-        if path_str in context.existing_files or f"{path_str}/" in context.existing_files:
-            return True
-        return _real_isdir(path_str)
+        return path_str in context.existing_files or f"{path_str}/" in context.existing_files
 
     context.isdir_patch = patch.object(os.path, "isdir", side_effect=mock_isdir)
     context.isdir_patch.start()
