@@ -10,6 +10,14 @@ import arkai.server as server
 import arkai.workspaces as workspaces
 
 
+@pytest.fixture(autouse=True)
+def _isolated_user_config(tmp_path, monkeypatch):
+    """Keep the developer's real ~/.config/arkai/arkai.yaml out of these tests."""
+    config_home = tmp_path / "user-config"
+    config_home.mkdir(exist_ok=True)
+    monkeypatch.setattr(gui.arkai_config.utils, "get_config_home", lambda: str(config_home))
+
+
 @pytest.fixture
 def pid_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(workspaces.utils, "get_pid_dir", lambda: str(tmp_path))
