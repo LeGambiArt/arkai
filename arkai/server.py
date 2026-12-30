@@ -45,6 +45,8 @@ _CREDENTIAL_CACHE = credential_cache.CredentialCache()
 BUFFER_MAX_CHUNKS = 2000
 KEEPALIVE_SECONDS = 15
 CLOSE_TIMEOUT_SECONDS = 3
+# Hard cap for one keychain read shared by concurrent session/prompt starts.
+CREDENTIAL_RESOLVE_TIMEOUT_SECONDS = 120
 
 
 def resolve_workspace_token(value: object) -> str:
@@ -246,6 +248,13 @@ def prompt_config_summary(project=None):
 
 
 def _session_credential_bindings(project_dir):
+    """Resolve cloud-provider keychain bindings for a new session/prompt.
+
+    A keychain read can open an interactive prompt, so it runs behind a
+    process-wide single-flight with a hard wall-clock budget: concurrent
+    starts share one dialog, and no request waits longer than
+    CREDENTIAL_RESOLVE_TIMEOUT_SECONDS for an answer.
+    """
     cfg = arkai_config.load_config(project_dir=project_dir)
     if not arkai_config.get_config_value(cfg, "server.cache_credentials", True):
         return {}
@@ -256,7 +265,7 @@ def _session_credential_bindings(project_dir):
         custom = cloud_provider.normalize_custom_cloud_config(raw)
     except ValueError as exc:
         raise RuntimeError(str(exc)) from None
-    return _CREDENTIAL_CACHE.ensure_bindings(custom)
+    return _CREDENTIAL_CACHE.resolve_with_deadline(custom, CREDENTIAL_RESOLVE_TIMEOUT_SECONDS)
 
 
 def _session_child_env(
@@ -1092,6 +1101,9 @@ class Handler(BaseHTTPRequestHandler):
         effective_cwd = cwd or "/tmp"
         try:
             credential_env = _session_credential_bindings(effective_cwd)
+        except credential_cache.CredentialResolutionError as exc:
+            # Server-side keychain failure/timeout, not a client mistake.
+            return self._json(500, {"error": str(exc)})
         except RuntimeError as exc:
             return self._json(400, {"error": str(exc)})
         except Exception as exc:

@@ -19,9 +19,15 @@ def step_registry_with_workspace(context, name):
     context.workspace_registry = {name: "tok-research"}
 
 
+@given("the session POST fails with a read timeout")  # ty: ignore[call-non-callable]
+def step_session_post_times_out(context):
+    context.session_post_error = "timed out waiting for the system keychain"
+
+
 @given("the GUI server is running")  # ty: ignore[call-non-callable]
 def step_gui_server_running(context):
     context.server_should_be_running = True
+    context.session_post_error = None
     context.server_state = {
         "port": context.server_port,
         "pid": context.server_pid,
@@ -78,6 +84,8 @@ def step_gui_server_running(context):
                             }
                         }
                 elif url.endswith("/api/sessions") and method == "POST":
+                    if getattr(context, "session_post_error", None):
+                        raise gui_module.requests.ReadTimeout(context.session_post_error)
                     payload_workspace = (json or {}).get("workspace")
                     known = {context.default_workspace_token, *context.workspace_registry.values()}
                     if payload_workspace in known:

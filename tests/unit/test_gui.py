@@ -470,3 +470,53 @@ def test_gui_session_invalid_configured_agent_is_cli_error(
     assert "agent must be one of" in err
     assert "not-an-agent" in err
     assert not any(url.endswith("/api/sessions") for _, url, _ in captured)
+
+
+def test_gui_session_posts_with_credential_timeout(running_server, tmp_path, monkeypatch):
+    seen = []
+
+    def fake_request(method, url, headers=None, json=None, timeout=None):
+        seen.append((method, url, timeout))
+        if url.endswith("/api/workspaces") and method == "GET":
+            return _FakeResponse(200, {"workspaces": [_WS_DEFAULT]})
+        if url.endswith("/api/workspaces") and method == "POST":
+            return _FakeResponse(200, {"workspace": _WS_DEFAULT})
+        return _FakeResponse(201, {"id": "session-1", "workspace": _WS_DEFAULT["token"]})
+
+    monkeypatch.setattr(gui.requests, "request", fake_request)
+    project = tmp_path / "proj"
+    project.mkdir()
+
+    gui.cmd_gui_session(_namespace(directory=str(project)))
+
+    sessions = [t for m, url, t in seen if url.endswith("/api/sessions")]
+    assert sessions == [gui.CREDENTIAL_TIMEOUT]
+
+
+def test_gui_session_prints_gui_link_even_when_session_post_fails(
+    running_server, tmp_path, monkeypatch, capsys
+):
+    """The GUI link goes to stdout regardless; failure stays on stderr with exit 1."""
+
+    def fake_request(method, url, headers=None, json=None, timeout=None):
+        if url.endswith("/api/workspaces") and method == "GET":
+            return _FakeResponse(200, {"workspaces": [_WS_DEFAULT]})
+        if url.endswith("/api/workspaces") and method == "POST":
+            return _FakeResponse(200, {"workspace": _WS_DEFAULT})
+        raise gui.requests.ReadTimeout("timed out waiting for keychain")
+
+    monkeypatch.setattr(gui.requests, "request", fake_request)
+    monkeypatch.setattr(gui.webbrowser, "open", lambda url: pytest.fail("browser must not open"))
+    project = tmp_path / "proj"
+    project.mkdir()
+
+    with pytest.raises(SystemExit) as excinfo:
+        gui.cmd_gui_session(_namespace(directory=str(project)))
+
+    assert excinfo.value.code == 1
+    captured = capsys.readouterr()
+    assert (
+        captured.out.strip()
+        == f"Arkai GUI: http://127.0.0.1:{running_server}/?workspace=tok-default"
+    )
+    assert "failed to reach Arkai GUI server" in captured.err

@@ -679,10 +679,10 @@ def test_session_credential_bindings_disabled_by_config(tmp_path, monkeypatch):
     }
     monkeypatch.setattr(server.arkai_config, "load_config", lambda project_dir: cfg)
 
-    def fail_ensure(custom):
-        raise AssertionError("ensure_bindings must not be called when caching is disabled")
+    def fail_resolve(custom, timeout):
+        raise AssertionError("resolve_with_deadline must not be called when caching is disabled")
 
-    monkeypatch.setattr(server._CREDENTIAL_CACHE, "ensure_bindings", fail_ensure)
+    monkeypatch.setattr(server._CREDENTIAL_CACHE, "resolve_with_deadline", fail_resolve)
 
     assert server._session_credential_bindings(str(tmp_path)) == {}
 
@@ -711,8 +711,8 @@ def test_session_credential_bindings_injects_bindings(tmp_path, monkeypatch):
     monkeypatch.setattr(server.arkai_config, "load_config", lambda project_dir: cfg)
     monkeypatch.setattr(
         server._CREDENTIAL_CACHE,
-        "ensure_bindings",
-        lambda custom: {"ARKAI_CUSTOM_API_KEY_GW_DEADBEEF": "k"},
+        "resolve_with_deadline",
+        lambda custom, timeout: {"ARKAI_CUSTOM_API_KEY_GW_DEADBEEF": "k"},
     )
 
     assert server._session_credential_bindings(str(tmp_path)) == {

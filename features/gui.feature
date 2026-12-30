@@ -37,6 +37,17 @@ Feature: Arkai GUI workspaces command group
     And the output contains "workspace=tok-research"
     And a session was created in workspace "Research"
 
+  Scenario: Session that fails to start still prints the GUI link
+    Given the GUI server is running
+    And the directory "/Home/User/project" exists
+    And a workspace registry with "Research" registered
+    And the session POST fails with a read timeout
+    When I run "arkai gui session --no-browser --workspace Research /Home/User/project"
+    Then the exit code is 1
+    And the output contains "Arkai GUI: "
+    And the output contains "workspace=tok-research"
+    And the error contains "failed to reach Arkai GUI server"
+
   Scenario: Session with an unknown workspace fails instead of creating one
     Given the GUI server is running
     And the directory "/Home/User/project" exists

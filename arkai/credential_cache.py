@@ -6,17 +6,34 @@ so providers that share one item share a single keychain read and a single
 cached entry. Keys are never written to disk, never logged, and are dropped
 by CredentialCache.clear(), by the server being restarted, or implicitly by
 the server choosing not to read the cache when server.cache_credentials is false.
+
+resolve_with_deadline() wraps ensure_bindings() in a process-wide single-flight
+with a wall-clock budget: workers that arrive while a keychain prompt is open
+wait on the same read instead of prompting again, and a read that outlives the
+budget is ignored rather than blocking the caller forever. A lingering keychain
+dialog is never cancelled — only stopped being waited on.
 """
 
 import threading
+import time
 
 from arkai import cloud_provider
+
+
+class CredentialResolutionError(RuntimeError):
+    """A keychain credential resolution failed or timed out (server-side)."""
+
+
+class CredentialTimeoutError(CredentialResolutionError):
+    """The keychain prompt was not answered within the allotted budget."""
 
 
 class CredentialCache:
     def __init__(self):
         self._keys: dict[tuple[str, str], str] = {}  # (service, account) -> key
         self._lock = threading.Lock()
+        self._flight_lock = threading.Lock()
+        self._flight: _Flight | None = None
 
     @staticmethod
     def _ref(provider):
@@ -69,12 +86,90 @@ class CredentialCache:
                     bindings[variable] = key
         return bindings
 
+    @staticmethod
+    def _fingerprint(custom_config) -> frozenset:
+        return frozenset(
+            (provider_id, ref[0], ref[1])
+            for provider_id, provider in custom_config["providers"].items()
+            if (ref := CredentialCache._ref(provider)) is not None
+        )
+
+    def resolve_with_deadline(self, custom_config, timeout: float):
+        """Resolve keychain bindings, waiting at most ``timeout`` seconds.
+
+        Concurrent callers with an identical keychain fingerprint (same provider
+        ids and items) share a single in-flight resolution. A caller whose config
+        differs waits for the shared read to settle, then resolves its own items —
+        it never receives another config's keys. Raises CredentialResolutionError
+        on failure and CredentialTimeoutError when the deadline lapses.
+        """
+        expiry = time.monotonic() + timeout
+        for _ in range(4):
+            fingerprint = self._fingerprint(custom_config)
+            flight = self._flight_or_start(custom_config, fingerprint)
+            remaining = expiry - time.monotonic()
+            if remaining <= 0 or not flight.done.wait(remaining):
+                raise CredentialTimeoutError(
+                    f"timed out after {timeout:g}s waiting for the system keychain; "
+                    "answer the keychain prompt and try again"
+                )
+            if flight.fingerprint == fingerprint:
+                if flight.error is not None:
+                    raise CredentialResolutionError(flight.error)
+                return dict(flight.result or {})
+            # A different config holds the flight. Wait for it to finish, then
+            # resolve this config (its shared items are now cached).
+        raise CredentialTimeoutError(
+            f"timed out after {timeout:g}s waiting for the system keychain; "
+            "answer the keychain prompt and try again"
+        )
+
+    def _flight_or_start(self, custom_config, fingerprint) -> "_Flight":
+        with self._flight_lock:
+            if self._flight is not None:
+                return self._flight
+            flight = _Flight(fingerprint)
+            self._flight = flight
+            thread = threading.Thread(
+                target=self._resolve_flight,
+                args=(flight, custom_config),
+                daemon=True,
+                name="arkai-credential-resolve",
+            )
+            try:
+                thread.start()
+            except Exception:
+                self._flight = None
+                flight.done.set()
+                raise
+            return flight
+
+    def _resolve_flight(self, flight: "_Flight", custom_config):
+        try:
+            flight.result = self.ensure_bindings(custom_config)
+        except Exception as exc:  # reason is surfaced verbatim to the requester(s)
+            flight.error = str(exc)
+        finally:
+            with self._flight_lock:
+                self._flight = None
+            flight.done.set()
+
     def clear(self):
         """Drop every cached key. Returns the number of items dropped."""
         with self._lock:
             count = len(self._keys)
             self._keys.clear()
             return count
+
+
+class _Flight:
+    """One in-flight keychain resolution shared by callers with the same fingerprint."""
+
+    def __init__(self, fingerprint):
+        self.fingerprint = fingerprint
+        self.done = threading.Event()
+        self.result: dict | None = None
+        self.error: str | None = None
 
 
 def forget(cache):
