@@ -857,12 +857,12 @@ async function forgetCachedCredentials(button) {
   try {
     const { res, body } = await fetchJSON('/api/credentials/forget', { method: 'POST' });
     if (!res.ok) {
-      showToast((body && body.error) || `forget failed (${res.status})`);
+      showToast((body && body.error) || `forget failed (${res.status})`, { type: 'error' });
       return;
     }
     showToast(`Forgot ${(body && body.cleared) || 0} cached credential(s)`);
   } catch (err) {
-    showToast(`forget failed: ${err}`);
+    showToast(`forget failed: ${err}`, { type: 'error' });
   } finally {
     if (button) button.disabled = false;
   }
@@ -1063,7 +1063,7 @@ function watchPromptRun(entry) {
     setPromptRunStatus(entry.id, status);
     // Dismiss already removed the button and toasted; don't double-report.
     if (!promptRuns.has(entry.id)) return;
-    showToast(status === 'done' ? `Prompt '${entry.label}' finished` : `Prompt '${entry.label}' failed`);
+    showToast(status === 'done' ? `Prompt '${entry.label}' finished` : `Prompt '${entry.label}' failed`, status === 'done' ? undefined : { type: 'error' });
   });
   es.onerror = () => { /* keepalive lapses are non-fatal; exit event drives state */ };
 }
@@ -1293,7 +1293,7 @@ function renderPromptResult(detail) {
 
 async function loadPromptResult(id) {
   const { res, body } = await fetchJSON(`/api/prompts/${id}`);
-  if (!res.ok) { showToast((body && body.error) || `run not available (${res.status})`); return; }
+  if (!res.ok) { showToast((body && body.error) || `run not available (${res.status})`, { type: 'error' }); return; }
   renderPromptResult(body);
 }
 
@@ -1321,16 +1321,16 @@ async function openPromptOutput(id) {
       removePromptRunButton(id);
       promptDialogRunId = null;
       promptDialog.close();
-      showToast((body && body.error) || 'unknown prompt run');
+      showToast((body && body.error) || 'unknown prompt run', { type: 'error' });
       return;
     }
     if (res.ok) detail = body;
   } catch (err) {
     promptDialogRunId = null;
-    showToast(`failed to load run: ${err}`);
+    showToast(`failed to load run: ${err}`, { type: 'error' });
     return;
   }
-  if (!detail) { promptDialogRunId = null; showToast('failed to load run'); return; }
+  if (!detail) { promptDialogRunId = null; showToast('failed to load run', { type: 'error' }); return; }
   const entry = promptRuns.get(id);
   pdRunTitle.textContent = entry ? entry.label : (detail.name || 'Prompt');
   pdRunTitle.title = pdRunTitle.textContent;
@@ -1402,7 +1402,7 @@ pdCopy.addEventListener('click', async () => {
       if (ok) { markCopied(); return; }
       throw new Error('execCommand rejected');
     } catch (_2) {
-      showToast('copy failed — select the text and copy manually');
+      showToast('copy failed — select the text and copy manually', { type: 'error' });
     }
   }
 });
@@ -1816,11 +1816,29 @@ function selectedProjectConfig(state) {
   return out;
 }
 
-function showToast(msg) {
+let toastTimer = null;
+function showToast(msg, { type } = {}) {
+  const isError = type === 'error';
   toastEl.textContent = msg;
-  toastEl.hidden = false;
-  requestAnimationFrame(() => toastEl.classList.add('show'));
-  setTimeout(() => { toastEl.classList.remove('show'); setTimeout(() => { toastEl.hidden = true; }, 250); }, 3000);
+  toastEl.classList.toggle('error', isError);
+  toastEl.setAttribute('role', isError ? 'alert' : 'status');
+  if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
+  if (typeof toastEl.showPopover === 'function') {
+    if (toastEl.matches(':popover-open')) toastEl.hidePopover();
+    toastEl.showPopover();
+  } else {
+    toastEl.hidden = false;
+    toastEl.classList.add('show');
+  }
+  toastTimer = setTimeout(() => {
+    if (typeof toastEl.hidePopover === 'function') {
+      if (toastEl.matches(':popover-open')) toastEl.hidePopover();
+    } else {
+      toastEl.classList.remove('show');
+      toastEl.hidden = true;
+    }
+    toastTimer = null;
+  }, isError ? 6000 : 3000);
 }
 
 function setBanner(text, isError, withReload) {
