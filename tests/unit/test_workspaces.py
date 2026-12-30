@@ -270,3 +270,39 @@ def test_legacy_registry_is_migrated_with_tokens(pid_dir):
 def test_registry_file_is_created_with_0600(pid_dir):
     workspaces.ensure_workspace("Research")
     assert os.stat(workspaces.workspace_path()).st_mode & 0o777 == 0o600
+
+
+def test_reset_workspaces_removes_registry_and_recreates_default_only(pid_dir):
+    workspaces.ensure_workspace("Research")
+    workspaces.ensure_workspace("Primary")
+    assert os.path.exists(workspaces.workspace_path())
+
+    workspaces.reset_workspaces()
+
+    assert not os.path.exists(workspaces.workspace_path())
+    entries = workspaces.list_workspaces()
+    assert [e["name"] for e in entries] == ["Workspace"]
+
+
+def test_reset_workspaces_without_registry_is_a_noop(pid_dir):
+    assert not os.path.exists(workspaces.workspace_path())
+    workspaces.reset_workspaces()
+    assert not os.path.exists(workspaces.workspace_path())
+
+
+def test_reset_workspaces_discards_malformed_registry(pid_dir):
+    os.makedirs(pid_dir, exist_ok=True)
+    with open(workspaces.workspace_path(), "w", encoding="utf-8") as handle:
+        handle.write("not: [valid")
+    workspaces.reset_workspaces()
+    assert not os.path.exists(workspaces.workspace_path())
+    entries = workspaces.list_workspaces()
+    assert [e["name"] for e in entries] == ["Workspace"]
+
+
+def test_reset_workspaces_keeps_lock_file(pid_dir):
+    workspaces.ensure_workspace("Research")
+    lock_path = workspaces.workspace_path() + ".lock"
+    assert os.path.exists(lock_path)
+    workspaces.reset_workspaces()
+    assert os.path.exists(lock_path)

@@ -13,6 +13,8 @@ Click the workspace name to rename the current workspace (the token — and ever
 
 The workspace is shown in the top bar and in the browser tab title as "Arkai - <workspace>". With no `workspace` parameter in the URL, the tab opens the default workspace; the URL parameter wins when present. Running sessions are not moved between workspaces. The current workspace's session tiles are shown; sessions started in other workspaces are hidden.
 
+The session tiles are held in memory and are never restored across restarts, so the workspace list is reset as well: starting the GUI server (`arkai server start`) discards every persisted workspace and the next access re-creates only the default `Workspace`. Workspaces do survive a GUI client reload (the tiles reconnect to the still-running server). Note the registry is shared, so starting an additional instance on another port discards the workspaces of the already-running instance too.
+
 ## Workspaces from the command line
 
 ```bash

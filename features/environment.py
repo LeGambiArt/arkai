@@ -122,6 +122,7 @@ def _clean_patches(context):
         "workspaces_find_token_patch",
         "workspaces_find_name_patch",
         "workspaces_rename_patch",
+        "workspaces_reset_patch",
         "server_instances_patch",
         "browser_patch",
     ]
@@ -454,6 +455,21 @@ def before_scenario(context, scenario):
     )
     context.workspaces_rename_patch.start()
 
+    context.workspaces_reset_calls = []
+
+    def mock_reset_workspaces():
+        context.workspaces_reset_calls.append(True)
+        context.workspace_store.clear()
+        context.workspace_store[context.default_workspace_token] = entry(
+            "Workspace", context.default_workspace_token
+        )
+        context.workspace_registry.clear()
+
+    context.workspaces_reset_patch = patch.object(
+        workspaces_module, "reset_workspaces", side_effect=mock_reset_workspaces
+    )
+    context.workspaces_reset_patch.start()
+
     def mock_is_server_running(port):
         return context.server_should_be_running and port == context.server_port
 
@@ -463,9 +479,6 @@ def before_scenario(context, scenario):
     context.server_running_patch.start()
 
     def mock_get_running_instances():
-        ports = getattr(context, "server_ports_running", None)
-        if ports is not None:
-            return list(ports)
         return [context.server_port] if context.server_should_be_running else []
 
     context.server_instances_patch = patch.object(

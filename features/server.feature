@@ -6,6 +6,14 @@ Feature: Arkai GUI Server Lifecycle
     Then the exit code is 0
     And the output contains "Arkai GUI: http://127.0.0.1:8765/"
 
+  Scenario: Start server resets the persisted workspaces
+    Given a valid .arkai.yaml file
+    And the server is not running
+    And the workspace registry is seeded with "Research" registered
+    When I run "arkai server start"
+    Then the exit code is 0
+    And the workspaces were reset
+
   Scenario: Start server when server.enabled is false fails
     Given a valid .arkai.yaml file with server enabled false
     And the server is not running
