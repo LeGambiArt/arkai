@@ -41,28 +41,6 @@ def step_config_server_port(context, port):
     }
 
 
-@given('a valid .arkai.yaml file with server token "{token}"')  # ty: ignore[call-non-callable]
-def step_config_server_token(context, token):
-    """Create a config with a pinned GUI server token string."""
-    context.config_file = ".arkai.yaml"
-    context.config_data = {
-        "agent": {"name": "opencode"},
-        "inference": {"backend": "llama-cpp", "model": "test.gguf"},
-        "server": {"token": token},
-    }
-
-
-@given("a valid .arkai.yaml file with server token {token:d}")  # ty: ignore[call-non-callable]
-def step_config_server_token_int(context, token):
-    """Create a config with a non-string GUI server token."""
-    context.config_file = ".arkai.yaml"
-    context.config_data = {
-        "agent": {"name": "opencode"},
-        "inference": {"backend": "llama-cpp", "model": "test.gguf"},
-        "server": {"token": token},
-    }
-
-
 @then('the output URL line ends with "{url}"')  # ty: ignore[call-non-callable]
 def step_output_url_line_ends_with(context, url):
     """Assert the status line prints the URL last, with nothing after it."""
@@ -79,11 +57,9 @@ def step_server_running(context):
     context.server_state = {
         "port": context.server_port,
         "pid": context.server_pid,
-        "token": context.server_token,
-        "url": f"http://127.0.0.1:{context.server_port}/?token={context.server_token}",
+        "url": f"http://127.0.0.1:{context.server_port}/",
         "startup_dir": "/Home/User/project",
         "started_at": 1700000000.0,
-        "open_browser": False,
     }
     context.existing_files.add(_pid_path(context))
     context.existing_files.add(_state_path(context))
@@ -123,7 +99,6 @@ def step_run_arkai_server(context, cmd):
         with contextlib.ExitStack() as stack:
             stack.enter_context(patch("arkai.server.time.sleep"))
             stack.enter_context(patch("arkai.server.os.chmod", return_value=None))
-            stack.enter_context(patch("arkai.server.webbrowser.open"))
             stack.enter_context(
                 patch.object(
                     utils,
@@ -142,20 +117,12 @@ def step_run_arkai_server(context, cmd):
 
             if parts[0] == "start":
                 port = None
-                token = None
-                no_browser = False
 
                 i = 1
                 while i < len(parts):
                     if parts[i] == "--port" and i + 1 < len(parts):
                         port = int(parts[i + 1])
                         i += 2
-                    elif parts[i] == "--token" and i + 1 < len(parts):
-                        token = parts[i + 1]
-                        i += 2
-                    elif parts[i] == "--no-browser":
-                        no_browser = True
-                        i += 1
                     else:
                         i += 1
 
@@ -175,7 +142,7 @@ def step_run_arkai_server(context, cmd):
                     )
                 )
 
-                server_module.cmd_server_start(port, token, no_browser)
+                server_module.cmd_server_start(port)
 
                 context.server_should_be_running = True
                 actual_port = port

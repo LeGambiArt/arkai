@@ -515,55 +515,46 @@ def _running_state(tmp_path, monkeypatch, url):
 
 
 def test_format_running_url_terminates_line(tmp_path, monkeypatch):
-    url = "http://127.0.0.1:8765/?token=abc-DEF_123.~x"
-    _running_state(tmp_path, monkeypatch, url)
-
-    line = server.format_running(8765)
-
-    assert line.endswith(url)
-
-
-def test_format_running_url_fallback_terminates_line(tmp_path, monkeypatch):
-    _running_state(tmp_path, monkeypatch, None)
+    _running_state(tmp_path, monkeypatch, "http://127.0.0.1:8765/")
 
     line = server.format_running(8765)
 
     assert line.endswith("http://127.0.0.1:8765/")
+    assert "token=" not in line
 
 
-def test_server_state_file_is_private(tmp_path, monkeypatch):
+def test_format_running_url_ignores_state_file_contents(tmp_path, monkeypatch):
+    # A stale state file from a pre-removal release may carry a token URL; never print it.
+    _running_state(tmp_path, monkeypatch, "http://127.0.0.1:8765/?token=abc-DEF_123.~x")
+
+    line = server.format_running(8765)
+
+    assert line.endswith("http://127.0.0.1:8765/")
+    assert "abc-DEF_123" not in line
+
+
+def test_server_state_file_is_private_and_token_free(tmp_path, monkeypatch):
     pid_dir = tmp_path / "pid"
     pid_dir.mkdir()
     monkeypatch.setattr(server.utils, "get_pid_dir", lambda: str(pid_dir))
 
-    server._write_server_files(8765, 12345, "secret-token", False)
+    server._write_server_files(8765, 12345)
 
     state_path = server.server_state_path(8765)
     assert os.stat(state_path).st_mode & 0o777 == 0o600
     assert server.server_pid_path(8765).endswith("server-8765.pid")
+    import yaml
+
+    with open(state_path, encoding="utf-8") as handle:
+        state = yaml.safe_load(handle)
+    assert "token" not in state
+    assert state["url"] == "http://127.0.0.1:8765/"
 
 
 def test_validate_config_rejects_bad_server_port():
     from arkai import config as arkai_config
 
     cfg = {"server": {"port": 1}}
-    assert arkai_config.validate_config(cfg, require_model=False) is False
-
-
-def test_validate_token_accepts_url_safe_chars():
-    assert server._validate_token("abc-DEF_123.~test-token", "--token") == "abc-DEF_123.~test-token"
-
-
-def test_validate_token_rejects_bad_values():
-    for bad in ["", "   ", "a b&c=d", 'x"y', 123, True, None]:
-        with pytest.raises(SystemExit):
-            server._validate_token(bad, "--token")
-
-
-def test_validate_config_rejects_unsafe_server_token():
-    from arkai import config as arkai_config
-
-    cfg = {"server": {"token": "bad token"}}
     assert arkai_config.validate_config(cfg, require_model=False) is False
 
 

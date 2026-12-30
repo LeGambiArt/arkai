@@ -2,9 +2,10 @@
 """Arkai GUI: local browser session server.
 
 Spawns `arkai agent start` under a PTY and streams bytes to/from a browser.
-Binds to 127.0.0.1 only. All endpoints require a token (query param
-`?token=` or header `X-Arkai-Gui-Token:`); the token is random per startup
-unless `--token` is passed (local-only convenience for smoke tests).
+Binds to 127.0.0.1 only; there is no authentication beyond the loopback
+interface. Requests whose `Host` header is not a loopback address, or whose
+`Origin`/`Referer` is present and not loopback, receive 403 — this is a
+drive-by protection for browsers, not an access control for local clients.
 
 Run directly as `python -m arkai.server` (this is how `arkai server start`
 launches it) or manage it with `arkai server start|stop|status`.
@@ -15,11 +16,10 @@ import codecs
 import collections
 import ctypes
 import fcntl
+import ipaddress
 import json
 import math
 import os
-import re
-import secrets
 import shutil
 import signal
 import struct
@@ -30,7 +30,6 @@ import threading
 import time
 import urllib.parse
 import uuid
-import webbrowser
 from collections.abc import Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -433,7 +432,41 @@ def set_winsize(fd, cols, rows):
 
 
 MANAGER = SessionManager()
-TOKEN = None
+
+_LOOPBACK_HOSTNAMES = frozenset({"localhost", "localhost.localdomain", "ip6-localhost"})
+
+
+def _is_loopback_hostname(hostname: object) -> bool:
+    if not isinstance(hostname, str):
+        return False
+    host = hostname.strip("[]").lower().rstrip(".")
+    if host in _LOOPBACK_HOSTNAMES:
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def urlsplit_hostname(value: str) -> object:
+    """Return the hostname of a Host header value or absolute URL, else None."""
+    value = value.strip()
+    if not value:
+        return None
+    try:
+        if "://" in value:
+            return urllib.parse.urlsplit(value).hostname
+        parts = value.rsplit(":", 1)
+        host = parts[0] if len(parts) == 2 and parts[1].isdigit() else value
+        if not host:
+            return None
+        if host.startswith("[") and host.endswith("]"):
+            return host
+        if ":" in host and host.count(":") > 1:  # bare IPv6 literal
+            return host
+        return host.lower()
+    except ValueError:
+        return None
 
 
 CONTENT_TYPES = {
@@ -453,32 +486,33 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "ArkaiGui/0.1"
 
     def log_message(self, format, *args):
-        # Never log the token query param.
-        msg = re.sub(r"token=[^&\s\"]*", "token=<redacted>", format % args)
-        sys.stderr.write(f"{self.address_string()} - {msg}\n")
+        sys.stderr.write(f"{self.address_string()} - {format % args}\n")
 
-    # ---------- auth ----------
+    # ---------- loopback guard ----------
 
-    def _token(self):
-        parsed = urllib.parse.urlsplit(self.path)
-        qs = urllib.parse.parse_qs(parsed.query)
-        token = qs.get("token", [None])[0]
-        if token is None:
-            token = self.headers.get("X-Arkai-Gui-Token")
-        return token
+    def _allowed(self) -> bool:
+        """True when the request is safe to serve.
 
-    def _authorized(self):
-        token = self._token()
-        if token is None or TOKEN is None:
+        There is no user authentication: the loopback interface is the
+        boundary. The Host header must be loopback (blocks DNS-rebinding
+        attacks against the 127.0.0.1 listener), and an Origin/Referer, when
+        present, must also be loopback (blocks cross-site drive-by requests
+        from websites). Local clients that send neither pass.
+        """
+        host = self.headers.get("Host")
+        if host and not _is_loopback_hostname(urlsplit_hostname(host)):
             return False
-        try:
-            expected = TOKEN.encode("utf-8")
-            return secrets.compare_digest(token.encode("utf-8", errors="strict"), expected)
-        except (UnicodeEncodeError, ValueError, TypeError):
-            return False
+        for header in ("Origin", "Referer"):
+            value = self.headers.get(header)
+            if not value:
+                continue
+            hostname = urlsplit_hostname(value)
+            if hostname is None or not _is_loopback_hostname(hostname):
+                return False
+        return True
 
     def _forbidden(self):
-        body = b"forbidden: missing or invalid token"
+        body = b"forbidden: loopback access only"
         self.send_response(403)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -512,7 +546,7 @@ class Handler(BaseHTTPRequestHandler):
     # ---------- routing ----------
 
     def do_GET(self):
-        if not self._authorized():
+        if not self._allowed():
             return self._forbidden()
         path = self._path_only()
         if path == "/":
@@ -545,7 +579,7 @@ class Handler(BaseHTTPRequestHandler):
         return self._not_found()
 
     def do_POST(self):
-        if not self._authorized():
+        if not self._allowed():
             return self._forbidden()
         path = self._path_only()
         parts = path.strip("/").split("/")
@@ -580,7 +614,7 @@ class Handler(BaseHTTPRequestHandler):
         return self._not_found()
 
     def do_PUT(self):
-        if not self._authorized():
+        if not self._allowed():
             return self._forbidden()
         path = self._path_only()
         if path == "/api/global-config":
@@ -977,13 +1011,6 @@ class Handler(BaseHTTPRequestHandler):
         if not target.is_file():
             return self._not_found()
         body = target.read_bytes()
-        if target.suffix.lower() == ".html":
-            # Static assets still require the token; inject it into the refs this page emits.
-            body = re.sub(
-                r'((?:src|href)="/static/[^"?]*)(")',
-                lambda m: f"{m.group(1)}?token={TOKEN}{m.group(2)}",
-                body.decode("utf-8"),
-            ).encode("utf-8")
         ctype = CONTENT_TYPES.get(target.suffix.lower(), "application/octet-stream")
         self.send_response(200)
         self.send_header("Content-Type", ctype)
@@ -1013,7 +1040,7 @@ def server_log_path(port: int) -> str:
     return os.path.join(utils.get_pid_dir(), f"server-{port}.log")
 
 
-def _write_server_files(port: int, pid: int, token: str, open_browser: bool) -> None:
+def _write_server_files(port: int, pid: int) -> None:
     """Write the server pid and state files (state file is owner-only)."""
     pid_path = server_pid_path(port)
     state_path = server_state_path(port)
@@ -1023,14 +1050,11 @@ def _write_server_files(port: int, pid: int, token: str, open_browser: bool) -> 
         {
             "port": port,
             "pid": pid,
-            "token": token,
-            "url": _server_url(port, token),
+            "url": _server_url(port),
             "startup_dir": os.getcwd(),
             "started_at": time.time(),
-            "open_browser": open_browser,
         },
     )
-    # The state file carries the access token; keep it owner-only.
     os.chmod(state_path, 0o600)
 
 
@@ -1071,32 +1095,11 @@ def _validate_port(port, source: str) -> int:
     return port
 
 
-_TOKEN_RE = re.compile(r"[A-Za-z0-9._~-]+")
+def _server_url(port: int) -> str:
+    return f"http://127.0.0.1:{port}/"
 
 
-def _validate_token(token, source: str) -> str:
-    """Validate a token from config or CLI; exit with a message on failure."""
-    if isinstance(token, bool) or not isinstance(token, str):
-        utils.error(
-            f"server.token must be a nonempty string of [A-Za-z0-9._~-] characters, "
-            f"got {token!r} (from {source})"
-        )
-        sys.exit(1)
-    if not _TOKEN_RE.fullmatch(token):
-        utils.error(
-            f"server.token must be a nonempty string of [A-Za-z0-9._~-] characters (from {source})"
-        )
-        sys.exit(1)
-    return token
-
-
-def _server_url(port: int, token: str) -> str:
-    return f"http://127.0.0.1:{port}/?token={token}"
-
-
-def cmd_server_start(
-    port: int | None = None, token: str | None = None, no_browser: bool = False
-) -> None:
+def cmd_server_start(port: int | None = None) -> None:
     """Start the Arkai GUI server in the background."""
     cfg = arkai_config.load_config()
     if not arkai_config.get_config_value(cfg, "server.enabled", True):
@@ -1108,19 +1111,6 @@ def cmd_server_start(
         port = _validate_port(port, "server.port in config")
     else:
         port = _validate_port(port, "--port")
-
-    if token is not None:
-        token = _validate_token(token, "--token")
-    if token is None:
-        config_token = arkai_config.get_config_value(cfg, "server.token", None)
-        if config_token is not None:
-            token = _validate_token(config_token, "server.token in config")
-        else:
-            token = secrets.token_urlsafe(24)
-
-    open_browser = not no_browser and bool(
-        arkai_config.get_config_value(cfg, "server.open_browser", True)
-    )
 
     if is_server_running(port):
         pid = utils.read_pid(server_pid_path(port))
@@ -1135,9 +1125,6 @@ def cmd_server_start(
         "arkai.server",
         "--port",
         str(port),
-        "--token",
-        token,
-        "--no-browser",
     ]
     try:
         log_file = open(log_path, "a")
@@ -1145,7 +1132,6 @@ def cmd_server_start(
         utils.error(f"failed to open log file {log_path}: {e}")
         sys.exit(1)
     try:
-        # The startup banner carries the access token; keep the log owner-only.
         os.chmod(log_path, 0o600)
     except OSError as e:
         log_file.close()
@@ -1169,7 +1155,7 @@ def cmd_server_start(
     pid_path = server_pid_path(port)
     state_path = server_state_path(port)
     try:
-        _write_server_files(port, proc.pid, token, open_browser)
+        _write_server_files(port, proc.pid)
     except Exception as e:
         try:
             proc.kill()
@@ -1197,10 +1183,7 @@ def cmd_server_start(
         utils.error(f"server failed to start; see {log_path}")
         sys.exit(1)
 
-    url = _server_url(port, token)
-    print(f"Arkai GUI: {url}")
-    if open_browser:
-        webbrowser.open(url)
+    print(f"Arkai GUI: {_server_url(port)}")
 
 
 def cmd_server_stop(port: int | None = None) -> None:
@@ -1581,21 +1564,9 @@ def warp_mouse_pointer(dx: object, dy: object, scale: object = 1.0) -> None:
 
 
 def format_running(port: int) -> str:
-    """Format a one-line status for a running server on `port`.
-
-    The URL terminates the line so terminal linkifiers do not swallow
-    trailing punctuation into the access token.
-    """
+    """Format a one-line status for a running server on `port`."""
     pid = utils.read_pid(server_pid_path(port))
-    url = None
-    try:
-        state = utils.load_yaml(server_state_path(port))
-        url = state.get("url") if isinstance(state, dict) else None
-    except Exception:
-        url = None
-    if not url:
-        url = f"http://127.0.0.1:{port}/"
-    return f"✓ Server: running (port {port}, PID {pid}), URL {url}"
+    return f"✓ Server: running (port {port}, PID {pid}), URL {_server_url(port)}"
 
 
 def cmd_server_status(port: int | None = None) -> None:
@@ -1619,7 +1590,7 @@ def exec_cmd(args: argparse.Namespace) -> None:
     """Select 'server' subcommand to execute."""
     match args.server_cmd:
         case "start":
-            cmd_server_start(args.port, args.token, args.no_browser)
+            cmd_server_start(args.port)
         case "stop":
             cmd_server_stop(args.port)
         case "status":
@@ -1643,10 +1614,6 @@ def ingest_cli_options(subparsers: argparse._SubParsersAction) -> None:
     start_parser.add_argument(
         "--port", type=int, help="Port to bind (default: server.port in config or 8765)"
     )
-    start_parser.add_argument(
-        "--token", help="Fixed access token (default: server.token in config or random)"
-    )
-    start_parser.add_argument("--no-browser", action="store_true", help="Do not open a browser tab")
 
     stop_parser = server_subparsers.add_parser("stop", help="Stop the Arkai GUI server")
     stop_parser.add_argument(
@@ -1691,22 +1658,11 @@ def _serve(port: int) -> int:
 
 
 def main():
-    global TOKEN
     parser = argparse.ArgumentParser(description="Arkai GUI server (local only)")
     parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--token", default=None, help="Local-only fixed token; default is random")
-    parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()
 
-    TOKEN = (
-        _validate_token(args.token, "--token")
-        if args.token is not None
-        else secrets.token_urlsafe(24)
-    )
-    url = _server_url(args.port, TOKEN)
-    print(f"Arkai GUI: {url}", flush=True)
-    if not args.no_browser:
-        webbrowser.open(url)
+    print(f"Arkai GUI: {_server_url(args.port)}", flush=True)
     sys.exit(_serve(args.port))
 
 

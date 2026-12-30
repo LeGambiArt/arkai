@@ -10,15 +10,15 @@ Feature: GUI project configuration editor
     When I save the project config with config:
       """
       server:
-        token: ok-TOKEN_123.~x
-        open_browser: false
+        port: 8766
+        cache_credentials: false
       """
     Then the project configuration save succeeds
     And the project configuration file contains:
       """
       server:
-        token: ok-TOKEN_123.~x
-        open_browser: false
+        port: 8766
+        cache_credentials: false
       """
 
   Scenario: A project value that is invalid against the global layer is rejected
@@ -56,14 +56,14 @@ Feature: GUI project configuration editor
         chunk_size: 1024
       """
 
-  Scenario: Saving an unsafe server token is rejected
+  Scenario: Saving an out-of-range server port is rejected
     Given no project config file exists
     When I save the project config with config:
       """
       server:
-        token: "bad token"
+        port: 70000
       """
-    Then the project configuration save fails with "server.token"
+    Then the project configuration save fails with "server.port"
 
   Scenario: Saving after the file changed on disk is rejected as a conflict
     Given a project config file exists with:

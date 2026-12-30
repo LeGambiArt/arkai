@@ -2,14 +2,14 @@ Feature: Arkai GUI Server Lifecycle
   Scenario: Start server succeeds
     Given a valid .arkai.yaml file
     And the server is not running
-    When I run "arkai server start --no-browser"
+    When I run "arkai server start"
     Then the exit code is 0
-    And the output contains "Arkai GUI: http://127.0.0.1:8765/?token="
+    And the output contains "Arkai GUI: http://127.0.0.1:8765/"
 
   Scenario: Start server when server.enabled is false fails
     Given a valid .arkai.yaml file with server enabled false
     And the server is not running
-    When I run "arkai server start --no-browser"
+    When I run "arkai server start"
     Then the exit code is 1
     And the error contains "server.enabled"
 
@@ -19,27 +19,6 @@ Feature: Arkai GUI Server Lifecycle
     When I run "arkai server start --port 1"
     Then the exit code is 1
     And the error contains "server.port"
-
-  Scenario: Start server with invalid server.token fails
-    Given a valid .arkai.yaml file with server token "bad token"
-    And the server is not running
-    When I run "arkai server start --no-browser"
-    Then the exit code is 1
-    And the error contains "server.token"
-
-  Scenario: Start server with non-string server.token fails
-    Given a valid .arkai.yaml file with server token 123
-    And the server is not running
-    When I run "arkai server start --no-browser"
-    Then the exit code is 1
-    And the error contains "server.token"
-
-  Scenario: Start server with invalid --token fails
-    Given a valid .arkai.yaml file
-    And the server is not running
-    When I run "arkai server start --no-browser --token bad&token=x"
-    Then the exit code is 1
-    And the error contains "server.token"
 
   Scenario: Validate configuration with bad server.port fails
     Given a valid .arkai.yaml file with server port 1
@@ -68,8 +47,9 @@ Feature: Arkai GUI Server Lifecycle
     When I run "arkai server status"
     Then the exit code is 0
     And the output contains "Server: running"
-    And the output contains "test-token-abc123"
-    And the output URL line ends with "http://127.0.0.1:9995/?token=test-token-abc123"
+    And the output contains "9995"
+    And the output URL line ends with "http://127.0.0.1:9995/"
+    And the output does not contain "token="
 
   Scenario: Status of stopped server
     Given a valid .arkai.yaml file
