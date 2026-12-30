@@ -304,7 +304,7 @@ def test_create_session_passes_reset_session_to_command(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "_session_credential_bindings", lambda project: {})
     monkeypatch.setattr(server.threading, "Thread", lambda *a, **k: FakeThread())
 
-    def fake_command(agent, name, reset_session, volumes=None):
+    def fake_command(agent, name, reset_session, volumes=None, **kwargs):
         captured.append((agent, name, reset_session, volumes))
         return ["arkai", "agent", "start", "--agent", agent]
 
@@ -350,7 +350,7 @@ def test_create_session_passes_volumes_to_command(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "_session_credential_bindings", lambda project: {})
     monkeypatch.setattr(server.threading, "Thread", lambda *a, **k: FakeThread())
 
-    def fake_command(agent, name, reset_session, volumes=None):
+    def fake_command(agent, name, reset_session, volumes=None, **kwargs):
         captured.append((agent, name, reset_session, volumes))
         return ["arkai", "agent", "start", "--agent", agent]
 
@@ -804,6 +804,43 @@ def test_prompt_config_summary_rejects_missing_dir(tmp_path):
 # ---------- workspaces and launch payload ----------
 
 
+def test_agent_start_command_appends_model_and_local(monkeypatch):
+    monkeypatch.setattr(server.shutil, "which", lambda name: None)
+    cmd = server._agent_start_command("opencode", model="foo", target="local")
+    assert cmd[:5] == [server.sys.executable, "-m", "arkai", "agent", "start"]
+    assert cmd[cmd.index("--agent") : cmd.index("--local") + 1] == [
+        "--agent",
+        "opencode",
+        "--local",
+    ]
+    assert cmd[cmd.index("--model") + 1] == "foo"
+    assert cmd.index("--local") < cmd.index("--model")
+
+
+def test_agent_start_command_appends_cloud_service(monkeypatch):
+    monkeypatch.setattr(server.shutil, "which", lambda name: None)
+    cmd = server._agent_start_command("omp", model="bar", target="cloud", cloud_service="openai")
+    assert "--local" not in cmd
+    assert cmd[cmd.index("--cloud") + 1] == "openai"
+    assert cmd.index("--cloud") < cmd.index("--model")
+
+
+def test_agent_start_command_existing_callers_unchanged(monkeypatch):
+    monkeypatch.setattr(server.shutil, "which", lambda name: "/usr/local/bin/arkai")
+    cmd = server._agent_start_command("omp", name="refactor", volumes=["/data:ro"])
+    assert cmd == [
+        "/usr/local/bin/arkai",
+        "agent",
+        "start",
+        "--agent",
+        "omp",
+        "--session",
+        "refactor",
+        "--volume",
+        "/data:ro",
+    ]
+
+
 def test_handle_create_accepts_workspace_and_returns_it(monkeypatch):
     captured = {}
 
@@ -872,6 +909,104 @@ def test_handle_create_rejects_invalid_workspace(workspace, match):
     handler._handle_create()
     assert responses[0][0] == 400
     assert match in responses[0][1]["error"]
+
+
+def test_handle_create_passes_model_target_cloud_to_manager(monkeypatch):
+    captured = {}
+
+    class FakeSession:
+        def to_dict(self):
+            return {"id": "fake"}
+
+    def fake_create_session(project, agent, name="", **kw):
+        captured.update(kw)
+        return FakeSession()
+
+    monkeypatch.setattr(server.MANAGER, "create_session", fake_create_session)
+    handler, responses = _make_create_handler(
+        json.dumps(
+            {
+                "project": "/tmp",
+                "agent": "opencode",
+                "model": "foo",
+                "target": "cloud",
+                "cloud_service": "vertex",
+            }
+        ).encode()
+    )
+    handler._handle_create()
+
+    assert captured["model"] == "foo"
+    assert captured["target"] == "cloud"
+    assert captured["cloud_service"] == "vertex"
+    assert responses[0][0] == 201
+
+
+def test_handle_create_blank_model_is_omitted(monkeypatch):
+    captured = {}
+
+    class FakeSession:
+        def to_dict(self):
+            return {"id": "fake"}
+
+    def fake_create_session(project, agent, name="", **kw):
+        captured.update(kw)
+        return FakeSession()
+
+    monkeypatch.setattr(server.MANAGER, "create_session", fake_create_session)
+    handler, responses = _make_create_handler(
+        json.dumps({"project": "/tmp", "agent": "opencode", "model": "   "}).encode()
+    )
+    handler._handle_create()
+
+    assert captured["model"] is None
+    assert responses[0][0] == 201
+
+
+def test_handle_create_rejects_invalid_target_and_cloud_service(monkeypatch):
+    for body, match in [
+        ({"project": "/tmp", "agent": "opencode", "target": "banana"}, "target must be one of"),
+        ({"project": "/tmp", "agent": "opencode", "target": 7}, "target must be a string"),
+        (
+            {"project": "/tmp", "agent": "opencode", "target": "cloud"},
+            "cloud_service is required",
+        ),
+        (
+            {"project": "/tmp", "agent": "opencode", "target": "cloud", "cloud_service": "banana"},
+            "cloud_service must be one of",
+        ),
+        (
+            {"project": "/tmp", "agent": "opencode", "target": "cloud", "cloud_service": 7},
+            "cloud_service must be a string",
+        ),
+    ]:
+        handler, responses = _make_create_handler(json.dumps(body).encode())
+        handler._handle_create()
+        assert responses[0][0] == 400, body
+        assert match in responses[0][1]["error"]
+
+
+def test_handle_create_cloud_service_discarded_for_non_cloud(monkeypatch):
+    captured = {}
+
+    class FakeSession:
+        def to_dict(self):
+            return {"id": "fake"}
+
+    def fake_create_session(project, agent, name="", **kw):
+        captured.update(kw)
+        return FakeSession()
+
+    monkeypatch.setattr(server.MANAGER, "create_session", fake_create_session)
+    handler, responses = _make_create_handler(
+        json.dumps(
+            {"project": "/tmp", "agent": "opencode", "target": "local", "cloud_service": "openai"}
+        ).encode()
+    )
+    handler._handle_create()
+
+    assert captured["cloud_service"] is None
+    assert responses[0][0] == 201
 
 
 def _make_workspace_handler(body: bytes | None = None, method: str = "POST"):
