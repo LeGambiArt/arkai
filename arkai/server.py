@@ -1450,6 +1450,21 @@ def _server_url(port: int) -> str:
     return f"http://127.0.0.1:{port}/"
 
 
+def _reset_stale_workspaces() -> None:
+    """Discard persisted workspaces when the server starts.
+
+    Sessions are held in memory and are lost when the GUI server stops, so
+    persisted workspaces must not carry over from one session run to the
+    next either. Every start discards the registry; the next access
+    re-creates only the default workspace.
+    """
+    try:
+        workspaces.reset_workspaces()
+    except OSError as exc:
+        utils.error(f"failed to reset workspaces: {exc}")
+        sys.exit(1)
+
+
 def cmd_server_start(port: int | None = None) -> None:
     """Start the Arkai GUI server in the background."""
     cfg = arkai_config.load_config()
@@ -1467,6 +1482,8 @@ def cmd_server_start(port: int | None = None) -> None:
         pid = utils.read_pid(server_pid_path(port))
         print(f"server already running on port {port} (PID {pid})")
         return
+
+    _reset_stale_workspaces()
 
     log_path = server_log_path(port)
     os.makedirs(utils.get_pid_dir(), exist_ok=True)
@@ -1986,6 +2003,10 @@ def _serve(port: int) -> int:
 
     signal.signal(signal.SIGTERM, _handle_signal)
     signal.signal(signal.SIGINT, _handle_signal)
+
+    # Direct `python -m arkai.server` runs reach here without going through
+    # `arkai server start`; resetting on boot covers every entry point.
+    _reset_stale_workspaces()
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     serve_thread = threading.Thread(

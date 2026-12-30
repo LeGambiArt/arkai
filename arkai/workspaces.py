@@ -13,9 +13,11 @@ default workspace; selecting the default via ``ensure_workspace(None)``
 mints one if missing. It sorts first and is selected when no workspace is
 named. Renaming it keeps the entry's identity and its sessions, but the
 renamed workspace is no longer the default; selecting the default afterwards
-mints a fresh entry. Passive reads never create it. This module owns
-validation and atomic persistence of that registry; it is shared by
-``arkai.server`` and ``arkai.gui``.
+mints a fresh entry. Passive reads never create it. GUI server sessions are
+not restored across restarts, so a server start discards the registry via
+``reset_workspaces()``; the next access re-initializes a fresh registry with
+only the default workspace. This module owns validation and atomic persistence
+of that registry; it is shared by ``arkai.server`` and ``arkai.gui``.
 """
 
 import os
@@ -364,6 +366,25 @@ def open_workspace(token: object) -> dict:
             raise WorkspaceNotFound("unknown workspace")
         _write_registry(path, entries)
     return _public(found)
+
+
+def reset_workspaces() -> None:
+    """Drop every registered workspace by removing the registry file.
+
+    Used when a GUI server starts without restoring sessions: the
+    persisted workspaces outlive their sessions, so they are discarded
+    along with them. The next access re-initializes a fresh registry
+    holding only the default workspace. The lock file is kept in place;
+    removing it would let a concurrent holder of the unlinked file and a
+    new opener of a freshly created lock file exclude each other from
+    nothing. A malformed registry is removed rather than migrated.
+    """
+    path = workspace_path()
+    with _locked(path):
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
 
 
 def rename_workspace(token: object, new_name: object) -> dict:

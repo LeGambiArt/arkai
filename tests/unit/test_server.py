@@ -1506,3 +1506,27 @@ def test_close_sends_sigterm_to_agent_sessions(tmp_path, monkeypatch):
     monkeypatch.setattr(server.os, "killpg", killpg)
     assert mgr.close(parent.id) == 204
     assert signals[0] == (parent.pid, server.signal.SIGTERM)
+
+
+def test_reset_stale_workspaces_discards_persisted_workspaces(tmp_path, monkeypatch):
+    monkeypatch.setattr(workspaces.utils, "get_pid_dir", lambda: str(tmp_path))
+    workspaces.ensure_workspace("Research")
+    assert os.path.exists(workspaces.workspace_path())
+
+    server._reset_stale_workspaces()
+
+    assert not os.path.exists(workspaces.workspace_path())
+    assert [e["name"] for e in workspaces.list_workspaces()] == ["Workspace"]
+
+
+def test_reset_stale_workspaces_exits_on_failure(tmp_path, monkeypatch, capsys):
+    def boom():
+        raise OSError("disk full")
+
+    monkeypatch.setattr(workspaces, "reset_workspaces", boom)
+
+    with pytest.raises(SystemExit) as excinfo:
+        server._reset_stale_workspaces()
+
+    assert excinfo.value.code == 1
+    assert "failed to reset workspaces: disk full" in capsys.readouterr().err

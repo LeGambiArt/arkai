@@ -74,6 +74,27 @@ def step_server_not_running(context):
     context.existing_files.discard(_state_path(context))
 
 
+@given('the workspace registry is seeded with "{name}" registered')  # ty: ignore[call-non-callable]
+def step_workspace_registry_seeded(context, name):
+    """Seed the in-memory workspace registry with an extra workspace."""
+    token = f"tok-{name.lower()}"
+    context.workspace_registry[name] = token
+    context.workspace_store[token] = {
+        "token": token,
+        "name": name,
+        "created_at": 1700000000.0,
+        "last_opened_at": 1700000000.0,
+    }
+
+
+@then("the workspaces were reset")  # ty: ignore[call-non-callable]
+def step_workspaces_reset(context):
+    """Check the stale workspaces were discarded on server start."""
+    assert context.workspaces_reset_calls, "expected workspaces to be reset on server start"
+    assert context.workspace_registry == {}
+    assert list(context.workspace_store) == [context.default_workspace_token]
+
+
 @then("the server pid and state files are removed")  # ty: ignore[call-non-callable]
 def step_server_files_removed(context):
     """Check that the pid and state files were cleaned up."""
