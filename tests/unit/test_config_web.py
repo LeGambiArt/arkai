@@ -599,43 +599,17 @@ class TestSchema:
         assert [f["key"] for f in group["fields"]] == [
             "server.enabled",
             "server.port",
-            "server.token",
-            "server.open_browser",
             "server.cache_credentials",
         ]
         assert [f["widget"] for f in group["fields"]] == [
             "tribool",
             "int",
-            "text",
-            "tribool",
             "tribool",
         ]
-        assert [f["default"] for f in group["fields"]] == [True, 8765, None, True, True]
+        assert [f["default"] for f in group["fields"]] == [True, 8765, True]
 
 
 class TestServerFields:
-    def test_server_token_valid_saved(self, tmp_path, monkeypatch):
-        config_home = _config_home(tmp_path, monkeypatch)
-        save_global_config(
-            {"hash": compute_hash({}), "config": {"server": {"token": "ok-TOKEN_123.~x"}}}
-        )
-        saved = utils.load_yaml(str(config_home / "arkai.yaml"))
-        assert saved["server"]["token"] == "ok-TOKEN_123.~x"
-
-    def test_server_token_unsafe_rejected(self, tmp_path, monkeypatch):
-        _config_home(tmp_path, monkeypatch)
-        with pytest.raises(GlobalConfigError) as exc_info:
-            save_global_config(
-                {"hash": compute_hash({}), "config": {"server": {"token": "bad token"}}}
-            )
-        assert any(e["key"] == "server.token" for e in exc_info.value.errors)
-
-    def test_server_token_non_string_rejected(self, tmp_path, monkeypatch):
-        _config_home(tmp_path, monkeypatch)
-        with pytest.raises(GlobalConfigError) as exc_info:
-            save_global_config({"hash": compute_hash({}), "config": {"server": {"token": 123}}})
-        assert any(e["key"] == "server.token" for e in exc_info.value.errors)
-
     def test_server_port_out_of_range_rejected(self, tmp_path, monkeypatch):
         _config_home(tmp_path, monkeypatch)
         with pytest.raises(GlobalConfigError) as exc_info:
@@ -680,13 +654,13 @@ class TestProjectConfig:
         result = save_project_config(
             {
                 "hash": compute_hash({}),
-                "config": {"server": {"token": "ok-TOKEN_123.~x", "open_browser": False}},
+                "config": {"server": {"port": 8766, "cache_credentials": False}},
             },
             str(tmp_path),
         )
         assert result["written"] is True
         saved = utils.load_yaml(str(tmp_path / ".arkai.yaml"))
-        assert saved == {"server": {"token": "ok-TOKEN_123.~x", "open_browser": False}}
+        assert saved == {"server": {"port": 8766, "cache_credentials": False}}
 
     def test_project_overrides_global_in_merged_validation(self, tmp_path, monkeypatch):
         config_home = _config_home(tmp_path, monkeypatch)
@@ -712,35 +686,17 @@ class TestProjectConfig:
         saved = utils.load_yaml(str(tmp_path / ".arkai.yaml"))
         assert saved == {"rag": {"chunk_size": 1024}}
 
-    def test_project_token_unsafe_rejected(self, tmp_path, monkeypatch):
-        _config_home(tmp_path, monkeypatch)
-        with pytest.raises(GlobalConfigError) as exc_info:
-            save_project_config(
-                {"hash": compute_hash({}), "config": {"server": {"token": "bad token"}}},
-                str(tmp_path),
-            )
-        assert any(e["key"] == "server.token" for e in exc_info.value.errors)
-
-    def test_project_token_non_string_rejected(self, tmp_path, monkeypatch):
-        _config_home(tmp_path, monkeypatch)
-        with pytest.raises(GlobalConfigError) as exc_info:
-            save_project_config(
-                {"hash": compute_hash({}), "config": {"server": {"token": 123}}},
-                str(tmp_path),
-            )
-        assert any(e["key"] == "server.token" for e in exc_info.value.errors)
-
     def test_project_stale_hash_conflicts(self, tmp_path, monkeypatch):
         _config_home(tmp_path, monkeypatch)
         save_project_config(
-            {"hash": compute_hash({}), "config": {"server": {"open_browser": False}}},
+            {"hash": compute_hash({}), "config": {"server": {"cache_credentials": False}}},
             str(tmp_path),
         )
         stale_hash = compute_hash({})
-        # File now contains server.open_browser; saving with the pre-save hash must conflict.
+        # File now contains server.cache_credentials; saving with the pre-save hash must conflict.
         with pytest.raises(GlobalConfigError) as exc_info:
             save_project_config(
-                {"hash": stale_hash, "config": {"server": {"open_browser": True}}},
+                {"hash": stale_hash, "config": {"server": {"cache_credentials": True}}},
                 str(tmp_path),
             )
         assert exc_info.value.conflict is True
@@ -791,25 +747,29 @@ class TestProjectConfig:
         result = save_project_config(
             {
                 "hash": compute_hash({}),
-                "config": {"server": {"open_browser": False}},
+                "config": {"server": {"cache_credentials": False}},
                 "delete": True,
             },
             str(tmp_path),
         )
         assert result["written"] is True
         assert "deleted" not in result
-        assert utils.load_yaml(str(tmp_path / ".arkai.yaml")) == {"server": {"open_browser": False}}
+        assert utils.load_yaml(str(tmp_path / ".arkai.yaml")) == {
+            "server": {"cache_credentials": False}
+        }
 
     def test_save_empty_config_leaves_existing_file_untouched(self, tmp_path, monkeypatch):
         _config_home(tmp_path, monkeypatch)
-        (tmp_path / ".arkai.yaml").write_text(yaml.safe_dump({"server": {"open_browser": False}}))
+        (tmp_path / ".arkai.yaml").write_text(
+            yaml.safe_dump({"server": {"cache_credentials": False}})
+        )
         result = save_project_config(
-            {"hash": compute_hash({"server": {"open_browser": False}}), "config": {}},
+            {"hash": compute_hash({"server": {"cache_credentials": False}}), "config": {}},
             str(tmp_path),
         )
         assert result["written"] is False
         saved = utils.load_yaml(str(tmp_path / ".arkai.yaml"))
-        assert saved == {"server": {"open_browser": False}}
+        assert saved == {"server": {"cache_credentials": False}}
 
     def test_save_with_unreadable_global_fails(self, tmp_path, monkeypatch):
         config_home = _config_home(tmp_path, monkeypatch)

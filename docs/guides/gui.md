@@ -18,32 +18,19 @@ Sessions created from the GUI launch agents that follow the resolved GUI theme a
 ## Start and stop
 
 ```bash
-arkai server start            # prints the URL, opens a browser tab
-arkai server start --port 8766 --no-browser
-arkai server status           # shows the URL including the access token
-arkai status                  # also prints the Server line with the token
+arkai server start            # prints the URL; does not open a browser
+arkai server start --port 8766
+arkai server status           # shows the URL (no token)
+arkai status                  # also prints the Server line
 arkai server stop             # stops the server and its agent sessions
 ```
 
-The URL looks like `http://127.0.0.1:8765/?token=...`. Every request,
-including static assets, requires the token (query parameter `?token=` or
-the `X-Arkai-Gui-Token:` header). Bind is always loopback; the server
-never listens on a non-loopback interface.
+`arkai server start` no longer opens a browser tab and has no browser flag.
 
-## Access token handling
-
-The token is random per start unless you pin one with `server.token` or
-`arkai server start --token`. It is printed by `arkai server status` and
-by `arkai status` (for now, deliberately). That means it lands in your
-terminal scrollback and in anything that captures those commands' output.
-It is also stored in plaintext in the server state file
-`~/.local/state/arkai/server-<port>.state` (mode `0600`) and, if you set
-`server.token`, in the configuration file. Do not commit the state file,
-do not share `arkai status` output, and prefer the random per-start token
-over a pinned one. The token is the only authentication; anyone who can
-reach the port and knows the token can drive your agent sessions.
-Pinned tokens must match `[A-Za-z0-9._~-]+`; other values are rejected by
-`arkai server start` and `arkai config validate`.
+The URL looks like `http://127.0.0.1:8765/`. The GUI server binds to
+`127.0.0.1` only; the server never listens on a non-loopback interface.
+Requests are accepted only on the loopback interface with a loopback `Host`
+header, which prevents other machines from reaching the GUI.
 
 ## Cloud credentials
 
@@ -191,7 +178,7 @@ field and the merged configuration, detects out-of-band edits to the file
 (via a semantic hash; conflicts refuse the save and offer a Reload), and
 rejects anything invalid with inline errors. The project-scope `.arkai.yaml`
 is neither read nor written by this dialog.
-The **Server** tab edits the `server.*` keys (`enabled`, `port`, `token`, `open_browser`, `cache_credentials`) that were previously only editable with `arkai config edit --global` or by hand. The `cache_credentials` row carries a **Forget credentials** button that drops every keychain credential cached by this server process (nothing is deleted from the keychain); it takes effect immediately and does not touch the saved configuration.
+The **Server** tab edits the `server.*` keys (`enabled`, `port`, `cache_credentials`) that were previously only editable with `arkai config edit --global` or by hand. The `cache_credentials` row carries a **Forget credentials** button that drops every keychain credential cached by this server process (nothing is deleted from the keychain); it takes effect immediately and does not touch the saved configuration.
 
 ### Project configuration
 
@@ -206,8 +193,8 @@ See the `server.*` keys in the
 - `server.enabled` (default `true`) — set `false` to refuse
   `arkai server start`.
 - `server.port` (default `8765`) — loopback port, 1024–65535.
-- `server.token` (default `null`) — optional fixed token.
-- `server.open_browser` (default `true`) — open a browser tab on start.
+- `server.cache_credentials` (default `true`) — cache keychain-resolved
+  cloud credentials in the server process for the run.
 
 ## Picking paths with native dialogs
 
@@ -228,6 +215,5 @@ the error and the fields remain editable by hand.
 ## What it is not
 
 The GUI is a local convenience, not a multi-user service. It has no
-account model, no TLS, and no authorization beyond the token, and it
-spawns real agent processes on your machine. Treat the machine and the
-token accordingly.
+account model, no TLS, and no mode of authorization, and it
+spawns real agent processes on your machine. Treat the machine accordingly.

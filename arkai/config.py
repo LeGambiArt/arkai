@@ -3,7 +3,6 @@
 import argparse
 import copy
 import os
-import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -39,8 +38,6 @@ DEFAULTS = {
     "server": {
         "enabled": True,
         "port": 8765,
-        "token": None,
-        "open_browser": True,
         "cache_credentials": True,
     },
     "sandbox": {
@@ -324,10 +321,6 @@ def validate_config(
         if not isinstance(server_enabled, bool):
             utils.error(f"server.enabled must be a boolean, got {server_enabled!r}")
             valid = False
-        server_open_browser = server_section.get("open_browser", True)
-        if not isinstance(server_open_browser, bool):
-            utils.error(f"server.open_browser must be a boolean, got {server_open_browser!r}")
-            valid = False
         server_cache_credentials = server_section.get("cache_credentials", True)
         if not isinstance(server_cache_credentials, bool):
             utils.error(
@@ -340,16 +333,6 @@ def validate_config(
             valid = False
         elif not (1024 <= server_port <= 65535):
             utils.error(f"server.port must be 1024-65535, got {server_port}")
-            valid = False
-        server_token = server_section.get("token")
-        if server_token is not None and (
-            isinstance(server_token, bool)
-            or not isinstance(server_token, str)
-            or not re.fullmatch(r"[A-Za-z0-9._~-]+", server_token)
-        ):
-            utils.error(
-                "server.token must be a nonempty string of [A-Za-z0-9._~-] characters or null"
-            )
             valid = False
 
     # Check port ranges

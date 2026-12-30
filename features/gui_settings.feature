@@ -37,14 +37,14 @@ Feature: GUI settings dialog for the global (user-scope) configuration
         port: 8081
       """
 
-  Scenario: Saving a server token with unsafe characters is rejected
+  Scenario: Saving an out-of-range server port is rejected
     Given no global config file exists
     When I save the global config with config:
       """
       server:
-        token: "bad token"
+        port: 70000
       """
-    Then the global configuration save fails with "server.token"
+    Then the global configuration save fails with "server.port"
 
   Scenario: Saving a valid server configuration succeeds
     Given no global config file exists
@@ -53,8 +53,6 @@ Feature: GUI settings dialog for the global (user-scope) configuration
       server:
         enabled: true
         port: 8777
-        token: ok-TOKEN_123.~x
-        open_browser: false
         cache_credentials: false
       """
     Then the global configuration save succeeds
@@ -63,8 +61,6 @@ Feature: GUI settings dialog for the global (user-scope) configuration
       server:
         enabled: true
         port: 8777
-        token: ok-TOKEN_123.~x
-        open_browser: false
         cache_credentials: false
       """
 
