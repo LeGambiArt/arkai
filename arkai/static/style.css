@@ -222,10 +222,17 @@ dialog input, dialog select {
 .custom-row .invalid { border-color: var(--error); outline: none; }
 .muted-link { background: none; border: none; color: var(--accent); cursor: pointer; font-size: 11px; padding: 0; }
 .confirm-remove { display: inline-flex; gap: 6px; align-items: center; font-size: 11px; color: var(--error); }
-.toast { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 10; background: var(--surface);
-  color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 8px 14px;
-  font-size: 12px; opacity: 0; transition: opacity 0.2s; pointer-events: none; }
-.toast.show { opacity: 1; }
+.toast { position: fixed; top: 18px; left: 50%; transform: translate(-50%, 0);
+  inset: auto; margin: 0; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface); color: var(--text); padding: 10px 18px; font-size: 13px;
+  font-weight: 500; max-width: min(520px, 90vw); pointer-events: none;
+  box-shadow: 0 8px 28px rgba(0,0,0,0.45), 0 0 0 1px rgba(0,0,0,0.25);
+  transition: opacity 0.15s; }
+.toast.error { background: color-mix(in srgb, var(--error) 18%, var(--surface));
+  border-color: var(--error); border-width: 2px; color: var(--text);
+  box-shadow: 0 10px 32px rgba(0,0,0,0.5), 0 0 0 1px var(--error), 0 0 24px color-mix(in srgb, var(--error) 45%, transparent);
+  font-weight: 600; }
+.toast.error::before { content: "⚠"; color: var(--error); margin-right: 0.5em; }
 
 .member-row .field-error { grid-column: 2; }
 .monospace { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
