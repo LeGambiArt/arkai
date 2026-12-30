@@ -34,7 +34,7 @@ from collections.abc import Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from arkai import cloud_provider, config_web, credential_cache, prompt_runs, utils
+from arkai import cloud_provider, config_web, credential_cache, prompt_runs, utils, workspaces
 from arkai import config as arkai_config
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -46,12 +46,50 @@ KEEPALIVE_SECONDS = 15
 CLOSE_TIMEOUT_SECONDS = 3
 
 
+def resolve_workspace_token(value: object) -> str:
+    """Return the token of the workspace selected by ``value``.
+
+    ``None`` selects (creating if needed) the default workspace; any other
+    value must be the token of a registered workspace. Raises ``ValueError``
+    listing the available workspaces when the token is unknown.
+    """
+    if value is None:
+        return workspaces.ensure_workspace(None)["token"]
+    if not isinstance(value, str):
+        raise ValueError(f"workspace must be a string, got {type(value).__name__}")
+    try:
+        token = workspaces.normalize_workspace_token(value)
+    except ValueError as exc:
+        raise ValueError(str(exc)) from exc
+    try:
+        entry = workspaces.find_workspace_by_token(token)
+    except RuntimeError:
+        raise
+    if entry is None:
+        available = workspaces.list_workspaces()
+        listing = ", ".join(item["name"] for item in available) or "(none)"
+        raise ValueError(f"unknown workspace {value!r}; available workspaces: {listing}")
+    return entry["token"]
+
+
+def _workspace_view(token: str) -> dict:
+    """Return ``{token, name}`` for a workspace token, or an orphan fallback."""
+    try:
+        entry = workspaces.find_workspace_by_token(token)
+    except RuntimeError:
+        entry = None
+    if entry is None:
+        return {"token": token, "name": "Unknown"}
+    return {"token": entry["token"], "name": entry["name"]}
+
+
 class Session:
-    def __init__(self, project, agent, name, pid, fd):
+    def __init__(self, project, agent, name, pid, fd, workspace: str):
         self.id = uuid.uuid4().hex
         self.project = project
         self.agent = agent
         self.name = name
+        self.workspace = workspaces.normalize_workspace_token(workspace)
         self.pid = pid
         self.fd = fd
         self.status = "running"
@@ -76,11 +114,14 @@ class Session:
                 pass
 
     def to_dict(self):
+        view = _workspace_view(self.workspace)
         return {
             "id": self.id,
             "project": self.project,
             "agent": self.agent,
             "name": self.name,
+            "workspace": view["token"],
+            "workspace_name": view["name"],
             "pid": self.pid,
             "status": self.status,
             "created_at": self.created_at,
@@ -192,6 +233,16 @@ class SessionManager:
         with self.lock:
             return [s.to_dict() for s in self.sessions.values()]
 
+    def running_counts(self) -> dict:
+        """Return a map of workspace token -> number of running sessions."""
+        counts: dict[str, int] = {}
+        with self.lock:
+            for session in self.sessions.values():
+                if session.status != "running":
+                    continue
+                counts[session.workspace] = counts.get(session.workspace, 0) + 1
+        return counts
+
     def get(self, session_id):
         with self.lock:
             return self.sessions.get(session_id)
@@ -206,6 +257,7 @@ class SessionManager:
         reset_session: bool = False,
         volumes: list | None = None,
         theme: str | None = None,
+        workspace: str | None = None,
     ):
         resolved = _validate_project(project)
         if agent not in arkai_config.VALID_AGENTS:
@@ -217,6 +269,7 @@ class SessionManager:
         volumes = utils.clean_volumes(volumes)
         if theme is not None and theme not in ("light", "dark"):
             raise ValueError("theme must be 'light' or 'dark'")
+        workspace_token = resolve_workspace_token(workspace)
         if cols is None and rows is None:
             winsize = (120, 30)
         else:
@@ -244,7 +297,7 @@ class SessionManager:
             except BaseException:
                 os._exit(127)
 
-        session = Session(resolved, agent, name or "", pid, fd)
+        session = Session(resolved, agent, name or "", pid, fd, workspace=workspace_token)
         set_winsize(fd, winsize[0], winsize[1])
         with self.lock:
             self.sessions[session.id] = session
@@ -530,6 +583,18 @@ class Handler(BaseHTTPRequestHandler):
     def _not_found(self):
         self._json(404, {"error": "not found"})
 
+    def _redirect_default_workspace(self):
+        try:
+            entry = workspaces.ensure_workspace(None)
+        except (RuntimeError, ValueError) as exc:
+            return self._json(500, {"error": f"could not open the default workspace: {exc}"})
+        location = "/?workspace=" + urllib.parse.quote(entry["token"], safe="")
+        self.send_response(302)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return None
+
     def _path_only(self):
         return urllib.parse.urlsplit(self.path).path
 
@@ -550,7 +615,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._forbidden()
         path = self._path_only()
         if path == "/":
-            return self._static("index.html")
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            if query.get("workspace", [None])[0] is not None:
+                return self._static("index.html")
+            return self._redirect_default_workspace()
         if path == "/api/health":
             with MANAGER.lock:
                 count = len(MANAGER.sessions)
@@ -563,6 +631,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_project_config_get()
         if path == "/api/sessions":
             return self._json(200, {"sessions": MANAGER.list_sessions()})
+        if path == "/api/workspaces":
+            return self._handle_workspaces_list()
         if path == "/api/prompt-config":
             return self._handle_prompt_config()
         if path == "/api/prompts":
@@ -583,6 +653,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._forbidden()
         path = self._path_only()
         parts = path.strip("/").split("/")
+        if path == "/api/workspaces":
+            return self._handle_workspace_open()
         if path == "/api/sessions":
             return self._handle_create()
         if path == "/api/prompts":
@@ -621,6 +693,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_global_config_put()
         if path == "/api/project-config":
             return self._handle_project_config_put()
+        if path == "/api/workspaces":
+            return self._handle_workspace_update()
         return self._not_found()
 
     # ---------- handlers ----------
@@ -739,6 +813,86 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(503, {"error": str(exc)})
         return self._empty(204)
 
+    def _workspace_list_payload(self):
+        counts = MANAGER.running_counts()
+        result = []
+        for entry in workspaces.list_workspaces():
+            item = dict(entry)
+            item["sessions"] = counts.get(entry["token"], 0)
+            result.append(item)
+        return result
+
+    def _handle_workspaces_list(self):
+        try:
+            return self._json(200, {"workspaces": self._workspace_list_payload()})
+        except RuntimeError as exc:
+            return self._json(500, {"error": str(exc)})
+
+    def _handle_workspace_open(self):
+        body = self._read_body()
+        if body is None:
+            return self._json(413, {"error": "body too large"})
+        try:
+            payload = json.loads(body or b"{}")
+        except json.JSONDecodeError:
+            return self._json(400, {"error": "invalid JSON body"})
+        if not isinstance(payload, dict):
+            return self._json(400, {"error": "expected JSON object"})
+        name = payload.get("name")
+        token = payload.get("token")
+        create = payload.get("create", False)
+        if not isinstance(create, bool):
+            return self._json(400, {"error": "create must be a boolean"})
+        try:
+            if name is not None:
+                if not isinstance(name, str):
+                    return self._json(400, {"error": "workspace must be a string"})
+                entry = workspaces.ensure_workspace(name)
+                return self._json(200, {"workspace": entry})
+            if token is not None:
+                if not isinstance(token, str):
+                    return self._json(400, {"error": "workspace token must be a string"})
+                entry = workspaces.open_workspace(token)
+                return self._json(200, {"workspace": entry})
+            if create:
+                return self._json(400, {"error": "name must be provided when create is set"})
+            entry = workspaces.ensure_workspace(None)
+            return self._json(200, {"workspace": entry})
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+        except workspaces.WorkspaceNotFound:
+            return self._json(404, {"error": "unknown workspace"})
+        except RuntimeError as exc:
+            return self._json(500, {"error": str(exc)})
+
+    def _handle_workspace_update(self):
+        body = self._read_body()
+        if body is None:
+            return self._json(413, {"error": "body too large"})
+        try:
+            payload = json.loads(body or b"{}")
+        except json.JSONDecodeError:
+            return self._json(400, {"error": "invalid JSON body"})
+        if not isinstance(payload, dict):
+            return self._json(400, {"error": "expected JSON object"})
+        token = payload.get("token")
+        name = payload.get("name")
+        if not isinstance(token, str):
+            return self._json(400, {"error": "workspace token must be a string"})
+        if not isinstance(name, str):
+            return self._json(400, {"error": "workspace must be a string"})
+        try:
+            entry = workspaces.rename_workspace(token, name)
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+        except workspaces.WorkspaceNotFound:
+            return self._json(404, {"error": "unknown workspace"})
+        except workspaces.WorkspaceConflict as exc:
+            return self._json(409, {"error": str(exc)})
+        except RuntimeError as exc:
+            return self._json(500, {"error": str(exc)})
+        return self._json(200, {"workspace": entry})
+
     def _handle_create(self):
         body = self._read_body()
         if body is None:
@@ -757,6 +911,9 @@ class Handler(BaseHTTPRequestHandler):
         reset_session = payload.get("reset_session", False)
         if not isinstance(reset_session, bool):
             return self._json(400, {"error": "reset_session must be a boolean"})
+        workspace = payload.get("workspace", None)
+        if workspace is not None and not isinstance(workspace, str):
+            return self._json(400, {"error": "workspace must be a string"})
         theme = payload.get("theme")
         if theme is not None and (not isinstance(theme, str) or theme not in ("light", "dark")):
             return self._json(400, {"error": "theme must be 'light' or 'dark'"})
@@ -781,6 +938,7 @@ class Handler(BaseHTTPRequestHandler):
                 reset_session=reset_session,
                 volumes=volumes,
                 theme=theme,
+                workspace=workspace,
             )
         except (RuntimeError, ValueError) as exc:
             return self._json(400, {"error": str(exc)})

@@ -35,7 +35,8 @@
 <body>
 <header id="topbar">
   <h1>Arkai GUI</h1>
-  <button type="button" id="workspace-name" class="workspace-name" title="Edit workspace name" aria-label="Workspace. Activate to edit workspace name.">Workspace</button>
+  <button type="button" id="workspace-name" class="workspace-name" title="Rename workspace" aria-label="Workspace. Activate to rename workspace.">Workspace</button>
+  <button type="button" id="workspace-new" class="workspace-new" title="New workspace" aria-label="New workspace. Activate to create one."><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="14" rx="2"/><line x1="9" y1="22" x2="15" y2="22"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="12" y1="8" x2="12" y2="14"/><line x1="9" y1="11" x2="15" y2="11"/></svg></button>
   <span id="conn" class="conn conn-ok">connected</span>
   <div class="spacer"></div>
   <div id="prompt-runs" class="prompt-runs" aria-live="polite"></div>
@@ -161,13 +162,26 @@
 
 <dialog id="workspace-dialog">
   <form id="workspace-form" method="dialog">
-    <h2>Workspace</h2>
+    <h2>Rename workspace</h2>
     <label>Workspace name
       <input type="text" id="workspace-input" name="workspace" maxlength="80" autocomplete="off" required>
     </label>
     <div class="dialog-actions">
       <button type="button" id="workspace-cancel">Cancel</button>
-      <button type="submit" id="workspace-save" class="primary">Save</button>
+      <button type="submit" id="workspace-save" class="primary">Rename</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="workspace-new-dialog">
+  <form id="workspace-new-form" method="dialog">
+    <h2>New workspace</h2>
+    <label>Workspace name
+      <input type="text" id="workspace-new-input" name="workspace" maxlength="80" autocomplete="off" required>
+    </label>
+    <div class="dialog-actions">
+      <button type="button" id="workspace-new-cancel">Cancel</button>
+      <button type="submit" id="workspace-new-save" class="primary">Create</button>
     </div>
   </form>
 </dialog>
