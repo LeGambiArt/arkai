@@ -7,7 +7,31 @@ your own machine.
 
 ## Workspace
 
-The top bar shows the workspace name next to "Arkai GUI". Click it to rename the workspace; the dialog that opens lets you edit the name and saves it when you press Save. The name is shown in the top bar and in the browser tab title as "Arkai - <workspace>", and is remembered per browser in `localStorage`; it is not written to any configuration file.
+The top bar shows the current workspace next to "Arkai GUI", followed by a monitor-with-plus icon button. Workspaces are URL-scoped views over the same local GUI server: each workspace is a named, filtered view of the session tiles. Identity is an opaque token minted at creation and carried in the `?workspace=<token>` URL parameter, not the name; the browser tab title and the top bar show only the display name. The default workspace is `Workspace`.
+
+Click the workspace name to rename the current workspace (the token — and every session in it — is unaffected), or the new-workspace button and choose a name to create a new workspace in a fresh browser tab. Renaming to a name already used by another workspace is rejected. An unknown workspace token in the URL opens the default workspace and rewrites the URL.
+
+The workspace is shown in the top bar and in the browser tab title as "Arkai - <workspace>". With no `workspace` parameter in the URL, the tab opens the default workspace; the URL parameter wins when present. Running sessions are not moved between workspaces. The current workspace's session tiles are shown; sessions started in other workspaces are hidden.
+
+## Workspaces from the command line
+
+```bash
+arkai server start                 # does not open a browser
+arkai gui list                     # one per line: "Name (N sessions)"
+arkai gui workspace                # open the default workspace
+arkai gui workspace Research       # open or create Research
+arkai gui workspace Research --no-browser
+arkai gui session [directory]      # cwd when omitted, default workspace
+arkai gui session --workspace Research --agent pi --model foo \
+    --name refactor --reset-session --volume /data:ro --theme dark \
+    --local .
+```
+
+`arkai gui list` queries the running GUI server for the workspace registry and its running-session counts, printing one line per workspace: `Name (N sessions)` (`1 session` in the singular). If the server is stopped it falls back to the local registry and prints zero counts. A malformed registry is an error, not an empty list.
+
+`arkai gui workspace [NAME]` (default `Workspace`) and `arkai gui session [DIRECTORY]` (default: the current directory) talk to a running GUI server. They require `arkai server start` to have been run first; if none is running they fail with a hint. If several GUI servers are running, `--port` is required to select one. Both commands print the `Arkai GUI: <url>` line and open a browser tab by default; `--no-browser` prints the URL instead.
+
+`arkai gui session` creates a session in the given workspace and then opens the workspace URL. Options mirror the new-session dialog: `--agent` (one of the valid agents; omitted means the effective project `agent.name` from configuration), `--model`, `--name`, `--reset-session`, `--volume` (repeatable, `PATH[:ro]`), `--theme dark|light`, `--local`, and `--cloud SERVICE` (`openai`, `vertex` or `custom`; mutually exclusive with `--local`). The `--workspace` value must be an existing workspace name; an unknown name is an error listing the available workspaces, never an implicit create. The session's workspace is fixed at creation; re-creating a session in another workspace requires repeating `--workspace`.
 
 ## Theme
 
@@ -19,6 +43,8 @@ Sessions created from the GUI launch agents that follow the resolved GUI theme a
 
 ```bash
 arkai server start            # prints the URL; does not open a browser
+arkai gui workspace           # open the default workspace in a browser
+arkai gui session             # create a session and open it
 arkai server start --port 8766
 arkai server status           # shows the URL (no token)
 arkai status                  # also prints the Server line
@@ -26,6 +52,7 @@ arkai server stop             # stops the server and its agent sessions
 ```
 
 `arkai server start` no longer opens a browser tab and has no browser flag.
+Run `arkai gui workspace` or `arkai gui session` after it to open the GUI.
 
 The URL looks like `http://127.0.0.1:8765/`. The GUI server binds to
 `127.0.0.1` only; the server never listens on a non-loopback interface.

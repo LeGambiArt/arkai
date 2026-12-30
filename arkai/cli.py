@@ -31,6 +31,7 @@ def main():
     modules = [
         "status",
         "server",
+        "gui",
         "config",
         "tools",
         "agent",

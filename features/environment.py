@@ -121,6 +121,8 @@ def _clean_patches(context):
         "workspaces_find_token_patch",
         "workspaces_find_name_patch",
         "workspaces_rename_patch",
+        "server_instances_patch",
+        "browser_patch",
     ]
     for patch_name in patches_to_clean:
         if hasattr(context, patch_name):
@@ -310,6 +312,8 @@ def before_scenario(context, scenario):
     context.server_port = 9995
     context.server_pid = 9996
     context.server_state = None
+    context.workspace_registry = {}  # name -> token; the default workspace is implicit
+    context.browser_opened = []
 
     # Mock the workspace registry with an in-memory token-keyed store so
     # scenarios never touch the real registry file.
@@ -346,14 +350,26 @@ def before_scenario(context, scenario):
         )
 
     def mock_list_workspaces():
-        return store_entries()
+        counts = context.workspace_session_counts
+        entries = [
+            dict(
+                entry("Workspace", context.default_workspace_token),
+                sessions=counts.get(context.default_workspace_token, 0),
+            )
+        ]
+        for name, token in sorted(context.workspace_registry.items()):
+            entries.append(dict(entry(name, token), sessions=counts.get(token, 0)))
+        return entries
 
     def mock_ensure_workspace(name):
         normalized = workspaces_module.normalize_workspace(name)
         for item in context.workspace_store.values():
             if item["name"] == normalized:
                 return dict(item)
-        token = mint()
+        token = context.workspace_registry.get(normalized)
+        if token is None:
+            token = mint()
+            context.workspace_registry[normalized] = token
         created = entry(normalized, token)
         context.workspace_store[token] = created
         return dict(created)
@@ -362,6 +378,14 @@ def before_scenario(context, scenario):
         token = workspaces_module.normalize_workspace_token(token)
         found = context.workspace_store.get(token)
         if found is None:
+            registry_name = next(
+                (name for name, value in context.workspace_registry.items() if value == token),
+                None,
+            )
+            if registry_name is not None:
+                found = entry(registry_name, token)
+                context.workspace_store[token] = found
+                return dict(found)
             raise workspaces_module.WorkspaceNotFound("unknown workspace")
         return dict(found)
 
@@ -425,6 +449,17 @@ def before_scenario(context, scenario):
         server_module, "is_server_running", side_effect=mock_is_server_running
     )
     context.server_running_patch.start()
+
+    def mock_get_running_instances():
+        ports = getattr(context, "server_ports_running", None)
+        if ports is not None:
+            return list(ports)
+        return [context.server_port] if context.server_should_be_running else []
+
+    context.server_instances_patch = patch.object(
+        server_module, "_get_running_instances", side_effect=mock_get_running_instances
+    )
+    context.server_instances_patch.start()
 
     # Initialize vectordb state for dynamic mocking
     context.vectordb_should_be_running = False
@@ -511,6 +546,14 @@ def before_scenario(context, scenario):
 
     # Attach run_command helper to context
     context.run_command = lambda cmd_args: run_command_helper(context, cmd_args)
+
+    # Spy on webbrowser.open so scenarios can assert no browser was opened.
+    import webbrowser as _webbrowser
+
+    context.browser_patch = patch.object(
+        _webbrowser, "open", side_effect=lambda url, *a, **k: context.browser_opened.append(url)
+    )
+    context.browser_patch.start()
 
 
 def after_scenario(context, scenario):

@@ -8,7 +8,8 @@ interface. Requests whose `Host` header is not a loopback address, or whose
 drive-by protection for browsers, not an access control for local clients.
 
 Run directly as `python -m arkai.server` (this is how `arkai server start`
-launches it) or manage it with `arkai server start|stop|status`.
+launches it) or manage it with `arkai server start|stop|status`. Browser
+opening is handled by `arkai gui` (`arkai gui workspace` / `arkai gui session`).
 """
 
 import argparse
@@ -129,12 +130,26 @@ class Session:
         }
 
 
-def _agent_start_command(agent, name="", reset_session: bool = False, volumes: list | None = None):
+def _agent_start_command(
+    agent,
+    name="",
+    reset_session: bool = False,
+    volumes: list | None = None,
+    model: str | None = None,
+    target: str = "default",
+    cloud_service: str | None = None,
+):
     arkai_bin = shutil.which("arkai")
     if arkai_bin:
         cmd = [arkai_bin, "agent", "start", "--agent", agent]
     else:
         cmd = [sys.executable, "-m", "arkai", "agent", "start", "--agent", agent]
+    if target == "local":
+        cmd.append("--local")
+    elif target == "cloud":
+        cmd += ["--cloud", cloud_service]
+    if model:
+        cmd += ["--model", model]
     if name:
         cmd += ["--session", name]
     elif reset_session:
@@ -142,6 +157,43 @@ def _agent_start_command(agent, name="", reset_session: bool = False, volumes: l
     for volume in volumes or []:
         cmd += ["--volume", volume]
     return cmd
+
+
+SESSION_TARGETS = ("default", "local", "cloud")
+
+
+def _validate_model(model):
+    if model is not None and not isinstance(model, str):
+        raise ValueError(f"model must be a string, got {type(model).__name__}")
+    if isinstance(model, str):
+        model = model.strip() or None
+    return model
+
+
+def _validate_target(target):
+    if target is None:
+        return "default"
+    if not isinstance(target, str):
+        raise ValueError(f"target must be a string, got {type(target).__name__}")
+    target = target.strip() or "default"
+    if target not in SESSION_TARGETS:
+        raise ValueError(f"target must be one of {', '.join(SESSION_TARGETS)}")
+    return target
+
+
+def _validate_cloud_service(cloud_service, target):
+    if target != "cloud":
+        return None
+    if cloud_service is None:
+        raise ValueError("cloud_service is required when target is 'cloud'")
+    if not isinstance(cloud_service, str):
+        raise ValueError(f"cloud_service must be a string, got {type(cloud_service).__name__}")
+    cloud_service = cloud_service.strip()
+    if not cloud_service:
+        raise ValueError("cloud_service is required when target is 'cloud'")
+    if cloud_service not in arkai_config.CLOUD_SERVICES:
+        raise ValueError(f"cloud_service must be one of {', '.join(arkai_config.CLOUD_SERVICES)}")
+    return cloud_service
 
 
 def _validate_project(project):
@@ -257,6 +309,9 @@ class SessionManager:
         reset_session: bool = False,
         volumes: list | None = None,
         theme: str | None = None,
+        model: str | None = None,
+        target: str = "default",
+        cloud_service: str | None = None,
         workspace: str | None = None,
     ):
         resolved = _validate_project(project)
@@ -269,6 +324,9 @@ class SessionManager:
         volumes = utils.clean_volumes(volumes)
         if theme is not None and theme not in ("light", "dark"):
             raise ValueError("theme must be 'light' or 'dark'")
+        model = _validate_model(model)
+        target = _validate_target(target)
+        cloud_service = _validate_cloud_service(cloud_service, target)
         workspace_token = resolve_workspace_token(workspace)
         if cols is None and rows is None:
             winsize = (120, 30)
@@ -280,7 +338,15 @@ class SessionManager:
                 raise ValueError("cols must be 2..500 and rows 2..200")
             winsize = (cols, rows)
 
-        cmd = _agent_start_command(agent, name, reset_session, volumes)
+        cmd = _agent_start_command(
+            agent,
+            name,
+            reset_session,
+            volumes,
+            model=model,
+            target=target,
+            cloud_service=cloud_service,
+        )
 
         credential_env = _session_credential_bindings(resolved)
 
@@ -914,6 +980,21 @@ class Handler(BaseHTTPRequestHandler):
         workspace = payload.get("workspace", None)
         if workspace is not None and not isinstance(workspace, str):
             return self._json(400, {"error": "workspace must be a string"})
+        model = payload.get("model", None)
+        try:
+            model = _validate_model(model)
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+        target = payload.get("target", "default")
+        try:
+            target = _validate_target(target)
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
+        cloud_service = payload.get("cloud_service", None)
+        try:
+            cloud_service = _validate_cloud_service(cloud_service, target)
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
         theme = payload.get("theme")
         if theme is not None and (not isinstance(theme, str) or theme not in ("light", "dark")):
             return self._json(400, {"error": "theme must be 'light' or 'dark'"})
@@ -938,9 +1019,12 @@ class Handler(BaseHTTPRequestHandler):
                 reset_session=reset_session,
                 volumes=volumes,
                 theme=theme,
+                model=model,
+                target=target,
+                cloud_service=cloud_service,
                 workspace=workspace,
             )
-        except (RuntimeError, ValueError) as exc:
+        except ValueError as exc:
             return self._json(400, {"error": str(exc)})
         except Exception as exc:
             return self._json(500, {"error": f"failed to start session: {exc}"})
