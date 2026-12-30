@@ -93,6 +93,23 @@ agent sessions: it sends SIGTERM to each session's process group, waits
 briefly, then SIGKILLs any session that has not exited. Stopping the
 server never orphans a session it started.
 
+Each tile has a terminal button (the terminal icon in the tile's title
+bar, 50% larger than a standard icon button) that opens a new plain login shell
+in the same tile, rooted in the session's project directory; clicking it
+again opens another one, so a tile can hold several terminals side by
+side with the agent. Terminals are numbered (`Terminal 1`, `Terminal 2`,
+…) in pane order, and the pane bar's close button removes just that
+terminal. The tile body splits to hold the agent and the shells side by
+side (or stacked, following the longer axis) using the same BSP layout
+as the workspace area, and all shell panes are closed together with the
+session — via the agent's close button or automatically when the agent
+exits. Terminal shells are tracked by the server as sessions of kind
+`terminal` bound to their agent session; they share the same PTY/SSE
+plumbing, reconnect on reload like tiles do, and are not counted as
+sessions. Closing a terminal closes that pane immediately and signals
+the login shell with SIGHUP in the background. Terminal and agent panes
+render at the same font size.
+
 The server writes a log to `~/.local/state/arkai/server-<port>.log`
 (mode `0600`). Stopping the server removes the pid and state files but
 leaves the log in place.

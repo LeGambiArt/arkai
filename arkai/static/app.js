@@ -35,9 +35,12 @@ const nsVolumeEls = mountVolumeList('ns-volumes-mount');
 const pdVolumeEls = mountVolumeList('pd-volumes-mount');
 const tileTemplate = document.getElementById('tile-template');
 
-const sessions = new Map(); // id -> {tile, term, fitAddon, eventSource, status}
+const sessions = new Map(); // id -> {tile, term, fitAddon, eventSource, status, panes[], activePane} (agent sessions only)
 const dockState = new Map(); // sessionId -> 'left' | 'right' | 'top' | 'bottom'; insertion order = dock order per edge
 let activeId = null;
+const PANE_GAP = 4;
+const TERMINAL_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 9l3 3-3 3"/><line x1="12" y1="15" x2="16" y2="15"/></svg>';
+const CLOSE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
 /* ---------- workspace (URL-scoped by token; server registry is authoritative) ---------- */
 const workspaceFromUrl = params.get('workspace') || '';
 const WORKSPACE_MAX_LENGTH = 80;
@@ -218,7 +221,10 @@ function applyTheme(mode) {
   if (dark && light) { dark.disabled = (resolved === 'light'); light.disabled = (resolved !== 'light'); }
   const termTheme = XTERM_THEMES[resolved];
   for (const [, entry] of sessions) {
-    if (entry && entry.term) { try { entry.term.options.theme = termTheme; } catch (e) { /* disposed */ } }
+    if (!entry) continue;
+    for (const pane of entry.panes || []) {
+      if (pane.term) { try { pane.term.options.theme = termTheme; } catch (e) { /* disposed */ } }
+    }
   }
   try { if (promptTerm) promptTerm.options.theme = termTheme; } catch (e) { /* not declared yet (load) or disposed */ }
   const btn = document.getElementById('theme-btn');
@@ -243,6 +249,18 @@ function setActive(id) {
   if (activeId === id) return;
   for (const [sid, s] of sessions) s.tile.classList.toggle('active', sid === id);
   activeId = id;
+}
+
+// Focus the entry's active pane (the agent pane by default). Falls back to
+// the first live pane if the active one was closed.
+function focusActivePane(entry) {
+  if (!entry) return;
+  const pane = entry.activePane && entry.panes.includes(entry.activePane)
+    ? entry.activePane
+    : entry.panes[0];
+  if (pane && pane.term) {
+    try { pane.term.focus(); } catch (_) { /* disposed */ }
+  }
 }
 
 // Ctrl+Alt+Arrow is ours by definition (macOS swallows plain Ctrl+Arrow; GNOME
@@ -300,8 +318,7 @@ function navigateToTile(key) {
   if (!best) return; // grid edge: no-op (key already swallowed by preventDefault)
   const id = best.dataset.sessionId;
   setActive(id);
-  const entry = sessions.get(id);
-  if (entry && entry.term) entry.term.focus();
+  focusActivePane(sessions.get(id));
   if (!lastPointerPos) return; // pointer position unknown (page hasn't seen it move): focus moved, pointer stays
   // Warp the OS pointer to the target's center. Send a viewport-relative DELTA from the
   // last known pointer position: translating by the same offset on every platform avoids
@@ -341,8 +358,7 @@ tilesEl.addEventListener('pointerover', (e) => {
   if (drag) return; // never change focus mid-drag (ghost is pointer-events:none)
   const id = tile.dataset.sessionId;
   setActive(id);
-  const entry = sessions.get(id);
-  if (entry && entry.term) entry.term.focus();
+  focusActivePane(sessions.get(id));
 });
 
 /* ---------- drag to dock ---------- */
@@ -591,6 +607,7 @@ function layout() {
   for (const [tile, r] of map) {
     place(tile, r.x + GAP / 2, r.y + GAP / 2, Math.max(0, r.w - GAP), Math.max(0, r.h - GAP));
   }
+  for (const [, entry] of sessions) layoutTilePanes(entry);
 }
 
 function place(tile, x, y, w, h) {
@@ -1438,10 +1455,19 @@ function basename(p) {
   return parts.length ? parts[parts.length - 1] : p;
 }
 
+// Tear down one pane: close its event source, ResizeObservers and xterm.
+function disposePane(pane) {
+  if (pane.resizeObserver) pane.resizeObserver.disconnect();
+  if (pane.windowResize) window.removeEventListener('resize', pane.windowResize);
+  if (pane.eventSource) { try { pane.eventSource.close(); } catch (_) { /* already closed */ } }
+  if (pane.term) { try { pane.term.dispose(); } catch (_) { /* already disposed */ } }
+  pane.el.remove();
+}
+
 function disposeTile(entry) {
-  if (entry.resizeObserver) entry.resizeObserver.disconnect();
-  if (entry.windowResize) window.removeEventListener('resize', entry.windowResize);
-  if (entry.eventSource) entry.eventSource.close();
+  for (const pane of [...entry.panes]) disposePane(pane);
+  entry.panes = [];
+  entry.activePane = null;
   dockState.delete(entry.tile.dataset.sessionId);
   sessions.delete(entry.tile.dataset.sessionId);
   entry.tile.remove();
@@ -1453,6 +1479,69 @@ function disposeTile(entry) {
   updateGrid();
 }
 
+// Lay out a tile's panes scoped to the tile body (absolute-positioned,
+// insertion order = DOM order). The agent pane carries the highest weight:
+// with k terminals it gets 1/2^ceil(k/2) of the body (halved every other
+// terminal), and the terminals divide the remainder with the same recursive
+// BSP as the workspace — so a first terminal halves the agent, the second
+// halves the terminals, the third halves the agent again. Splits follow the
+// longer axis of each region.
+function layoutTilePanes(entry) {
+  const body = entry.tile.querySelector('.tile-body');
+  const panes = entry.panes.map((p) => p.el);
+  if (!panes.length) return;
+  // Mirrors #tiles geometry: an inner padding of PANE_GAP around the area.
+  const rect = {
+    x: PANE_GAP,
+    y: PANE_GAP,
+    w: Math.max(0, body.clientWidth - 2 * PANE_GAP),
+    h: Math.max(0, body.clientHeight - 2 * PANE_GAP),
+  };
+  const assign = new Map();
+  const agent = entry.panes.find((p) => p.kind === 'agent');
+  const terminals = entry.panes.filter((p) => p.kind === 'terminal');
+  if (agent && terminals.length) {
+    const k = terminals.length;
+    const agentFrac = 1 / Math.pow(2, Math.ceil(k / 2));
+    const vertical = rect.w >= rect.h;
+    const agentSpan = (vertical ? rect.w : rect.h) * agentFrac;
+    assign.set(agent.el, vertical
+      ? { x: rect.x, y: rect.y, w: agentSpan, h: rect.h }
+      : { x: rect.x, y: rect.y, w: rect.w, h: agentSpan });
+    const terminalRect = vertical
+      ? { x: rect.x + agentSpan, y: rect.y, w: rect.w - agentSpan, h: rect.h }
+      : { x: rect.x, y: rect.y + agentSpan, w: rect.w, h: rect.h - agentSpan };
+    bspRect(terminals.map((p) => p.el), terminalRect, assign);
+  } else {
+    bspRect(panes, rect, assign);
+  }
+  for (const [el, r] of assign) {
+    el.style.left = `${r.x + PANE_GAP / 2}px`;
+    el.style.top = `${r.y + PANE_GAP / 2}px`;
+    el.style.width = `${Math.max(0, r.w - PANE_GAP)}px`;
+    el.style.height = `${Math.max(0, r.h - PANE_GAP)}px`;
+  }
+  for (const pane of entry.panes) {
+    if (pane.fitAddon) {
+      try { pane.fitAddon.fit(); } catch (_) { /* not laid out yet */ }
+    }
+  }
+  refreshPaneActive(entry);
+}
+
+// Only show the inner active-pane outline when the tile is actually split.
+function refreshPaneActive(entry) {
+  const split = entry.panes.length > 1;
+  for (const p of entry.panes) p.el.classList.toggle('active', split && p === entry.activePane);
+}
+
+function setActivePane(entry, pane) {
+  if (!entry || !pane || !entry.panes.includes(pane)) return;
+  entry.activePane = pane;
+  refreshPaneActive(entry);
+  if (pane.term) { try { pane.term.focus(); } catch (_) { /* disposed */ } }
+}
+
 function setStatus(entry, status) {
   entry.status = status;
   const pill = entry.tile.querySelector('.pill');
@@ -1460,7 +1549,9 @@ function setStatus(entry, status) {
   pill.className = `pill pill-${status}`;
   if (status !== 'running') {
     entry.tile.classList.add('read-only');
-    entry.term.options.disableStdin = true;
+    for (const pane of entry.panes) {
+      if (pane.term) pane.term.options.disableStdin = true;
+    }
     // A terminated session's tile is disposed rather than kept read-only.
     disposeTile(entry);
   }
@@ -1474,24 +1565,45 @@ function postSessionInput(id, data) {
     .catch(() => { setConn(false); return false; });
 }
 
-// Build a tile, lay it out and open its xterm without contacting the server.
-// Returns { tile, term, fitAddon, termHost, cols, rows, dispose }. cols/rows
-// are the fitted dimensions; they may be null when the addon cannot measure
-// yet (e.g. hidden tab), in which case the caller omits them.
-function prepareTile(project, agent, name) {
-  const frag = tileTemplate.content.cloneNode(true);
-  const tile = frag.querySelector('.tile');
-  tile.dataset.sessionId = ''; // not known until the server accepts the session
-  tile.querySelector('.tile-title').textContent = basename(project);
-  tile.querySelector('.tile-title').title = project;
-  tile.querySelector('.tile-agent').textContent = agent + (name ? ` · ${name}` : '');
-  const body = tile.querySelector('.tile-body');
+// Build the DOM for a pane inside a tile. Terminal panes get a small bar with
+// a close button; the agent pane is borderless and shows no extra chrome.
+function createPaneElement(entry, { kind, title }) {
+  const pane = { kind, sessionId: null, term: null, fitAddon: null,
+    eventSource: null, resizeObserver: null, windowResize: null, status: 'running', el: null };
+  const el = document.createElement('div');
+  el.className = `pane pane-${kind}`;
+  pane.el = el;
+  if (kind === 'terminal') {
+    const bar = document.createElement('div');
+    bar.className = 'pane-bar';
+    const label = document.createElement('span');
+    label.className = 'pane-title';
+    label.textContent = title || 'Terminal';
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'icon-btn pane-close';
+    close.title = 'Close terminal';
+    close.setAttribute('aria-label', 'Close terminal');
+    close.innerHTML = CLOSE_ICON;
+    close.addEventListener('click', () => removeTerminalPane(entry, pane));
+    bar.append(label, close);
+    el.appendChild(bar);
+  }
+  const paneBody = document.createElement('div');
+  paneBody.className = 'pane-body';
   const termHost = document.createElement('div');
   termHost.className = 'term-host';
-  body.appendChild(termHost);
-  tilesEl.appendChild(tile);
-  updateGrid();
+  paneBody.appendChild(termHost);
+  el.appendChild(paneBody);
+  pane.termHost = termHost;
+  return pane;
+}
 
+// Create the xterm for a pane, wire input, the SSE stream and resize sync.
+// `onExit` (a `pane.onExit = fn` assignment also works) is called once the
+// process exits so the owning tile decides what to do with the pane.
+function wirePane(entry, pane, { onExit } = {}) {
+  pane.onExit = onExit || null;
   const term = new Terminal({
     fontFamily: 'Menlo, Monaco, "Courier New", monospace',
     fontSize: 16,
@@ -1499,9 +1611,11 @@ function prepareTile(project, agent, name) {
     allowProposedApi: true,
     theme: XTERM_THEMES[resolveTheme(getThemeMode())],
   });
+  pane.term = term;
   const fitAddon = new FitAddon.FitAddon();
+  pane.fitAddon = fitAddon;
   term.loadAddon(fitAddon);
-  term.open(termHost);
+  term.open(pane.termHost);
   // Decline our nav combo before xterm processes/cancels it, so the keydown
   // reaches the window-level listener (xterm would otherwise stopPropagation).
   // Shift+Enter is also declined here: xterm has no modifyOtherKeys support and
@@ -1513,68 +1627,37 @@ function prepareTile(project, agent, name) {
     if (isShiftEnter(e)) {
       e.preventDefault();
       if (e.type === 'keypress') return false; // no-op: keydown already posted the bytes
-      const sessionId = tile.dataset.sessionId;
-      const entry = sessionId ? sessions.get(sessionId) : null;
-      if (entry && entry.status === 'running') postSessionInput(sessionId, SHIFT_ENTER_SEQUENCE);
+      if (pane.status === 'running') postSessionInput(pane.sessionId, SHIFT_ENTER_SEQUENCE);
       return false;
     }
     return !(e.type === 'keydown' && isNavCombo(e));
   });
   let cols = null, rows = null;
   try { fitAddon.fit(); cols = term.cols; rows = term.rows; } catch (_) { /* not laid out yet */ }
+  pane.initialCols = cols;
+  pane.initialRows = rows;
 
-  const dispose = () => {
-    tile.remove();
-    updateGrid();
-    try { term.dispose(); } catch (_) { /* already gone */ }
-  };
-
-  return { tile, term, fitAddon, termHost, cols, rows, dispose };
-}
-
-function createTile(session) {
-  const fromPrepare = !!session._prepared;
-  const prepared = session._prepared || prepareTile(session.project, session.agent, session.name);
-  const { tile, term, fitAddon, termHost } = prepared;
-  delete session._prepared;
-  tile.dataset.sessionId = session.id;
-
-  // A tile prepared for a new session already told the server its fitted
-  // size at creation; a restored tile's PTY has unknown size, so force the
-  // first sendResize() to report it even though it "hasn't changed" locally.
-  const entry = { tile, term, fitAddon, status: 'running', eventSource: null,
-    lastCols: fromPrepare ? prepared.cols : null,
-    lastRows: fromPrepare ? prepared.rows : null };
-  sessions.set(session.id, entry);
-  if (activeId === null) setActive(session.id); else tile.classList.remove('active');
-
-  const es = new EventSource(`/api/sessions/${session.id}/events`);
-  entry.eventSource = es;
-  es.addEventListener('output', (e) => {
-    try { term.write(JSON.parse(e.data).data); } catch (_) { /* ignore malformed frame */ }
+  // Focus follows mouse inside a tile: entering a pane makes it the tile's
+  // active pane (which also marks the tile active via the tile-level handler).
+  pane.el.addEventListener('pointerdown', () => setActivePane(entry, pane), true);
+  pane.el.addEventListener('pointerover', (e) => {
+    if (drag) return;
+    if (e.relatedTarget && pane.el.contains(e.relatedTarget)) return;
+    setActivePane(entry, pane);
   });
-  es.addEventListener('exit', (e) => {
-    let code = null;
-    try { code = JSON.parse(e.data).code; } catch (_) { /* ignore */ }
-    term.write(`\r\n\x1b[2m[process exited code ${code}]\x1b[0m\r\n`);
-    if (entry.status !== 'closed') setStatus(entry, 'exited');
-    es.close();
-  });
-  es.onerror = () => {
-    if (entry.status === 'running') setConn(false);
-  };
 
   term.onData((data) => {
-    if (entry.status !== 'running') return;
-    postSessionInput(session.id, data);
+    if (pane.status !== 'running') return;
+    postSessionInput(pane.sessionId, data);
   });
 
   const sendResize = () => {
     try { fitAddon.fit(); } catch (_) { return; }
-    if (term.cols !== entry.lastCols || term.rows !== entry.lastRows) {
-      entry.lastCols = term.cols;
-      entry.lastRows = term.rows;
-      fetch(`/api/sessions/${session.id}/resize`, {
+    if (!pane.sessionId) return;
+    if (term.cols !== pane.lastCols || term.rows !== pane.lastRows) {
+      pane.lastCols = term.cols;
+      pane.lastRows = term.rows;
+      fetch(`/api/sessions/${pane.sessionId}/resize`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ cols: term.cols, rows: term.rows }),
@@ -1582,12 +1665,179 @@ function createTile(session) {
     }
   };
   const ro = new ResizeObserver(() => sendResize());
-  ro.observe(termHost);
+  ro.observe(pane.termHost);
   window.addEventListener('resize', sendResize);
-  entry.resizeObserver = ro;
-  entry.windowResize = sendResize;
-  // initial resize after layout
-  requestAnimationFrame(sendResize);
+  pane.resizeObserver = ro;
+  pane.windowResize = sendResize;
+
+  pane.attach = (sessionId, { fromPrepare = false } = {}) => {
+    pane.sessionId = sessionId;
+    pane.lastCols = fromPrepare ? pane.initialCols : null;
+    pane.lastRows = fromPrepare ? pane.initialRows : null;
+    const es = new EventSource(`/api/sessions/${sessionId}/events`);
+    pane.eventSource = es;
+    es.addEventListener('output', (e) => {
+      try { term.write(JSON.parse(e.data).data); } catch (_) { /* ignore malformed frame */ }
+    });
+    es.addEventListener('exit', (e) => {
+      let code = null;
+      try { code = JSON.parse(e.data).code; } catch (_) { /* ignore */ }
+      term.write(`\r\n\x1b[2m[process exited code ${code}]\x1b[0m\r\n`);
+      pane.status = 'exited';
+      pane.term.options.disableStdin = true;
+      es.close();
+      if (pane.onExit) pane.onExit(pane, code);
+    });
+    es.onerror = () => {
+      if (pane.status === 'running') setConn(false);
+    };
+    // initial resize after layout
+    requestAnimationFrame(sendResize);
+  };
+  return pane;
+}
+
+// Number the terminal panes of a tile ("Terminal 1", "Terminal 2", …) so they
+// stay identifiable when several are open. Numbers are assigned by pane order,
+// so closing one renormalizes the rest.
+function renumberTerminals(entry) {
+  const terminals = entry.panes.filter((p) => p.kind === 'terminal');
+  terminals.forEach((p, i) => {
+    const label = p.el.querySelector('.pane-title');
+    if (label) label.textContent = `Terminal ${i + 1}`;
+  });
+}
+
+// Create a wired terminal pane, attach it to the tile and focus it. Used by
+// both the button (which opens a new terminal every click) and the reconnect
+// path (which passes the existing server session id instead of posting to
+// create one). `focus` is false for restored panes so the agent stays active.
+function buildTerminalPane(entry, { focus = true } = {}) {
+  const pane = createPaneElement(entry, { kind: 'terminal', title: 'Terminal' });
+  entry.panes.push(pane);
+  entry.tile.querySelector('.tile-body').appendChild(pane.el);
+  layout();
+  wirePane(entry, pane, {
+    onExit: (p) => { removeTerminalPane(entry, p, { notifyServer: false }); },
+  });
+  renumberTerminals(entry);
+  if (focus) setActivePane(entry, pane);
+  return pane;
+}
+
+// Open a new terminal pane for the tile: POST a terminal session bound to the
+// tile's agent session. Every click opens one; the pane's close button (or
+// the shell exiting) removes it.
+let terminalOpenInflight = false;
+
+async function openTerminalPane(entry) {
+  if (terminalOpenInflight) return;
+  if (entry.status !== 'running') return;
+  // A freshly created tile is on screen before the server has accepted the
+  // session; queue the open instead of silently dropping the click.
+  if (!entry.tile.dataset.sessionId) {
+    entry.pendingTerminalOpen = true;
+    return;
+  }
+  terminalOpenInflight = true;
+  try {
+    const pane = buildTerminalPane(entry);
+    let cols = null, rows = null;
+    try { if (pane.fitAddon) { pane.fitAddon.fit(); cols = pane.term.cols; rows = pane.term.rows; } } catch (_) { /* not laid out yet */ }
+    const payload = { kind: 'terminal', parent: entry.tile.dataset.sessionId };
+    if (cols !== null && rows !== null) payload.cols = cols, payload.rows = rows;
+    let res, body;
+    try {
+      ({ res, body } = await fetchJSON('/api/sessions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }));
+    } catch (err) {
+      removeTerminalPane(entry, pane, { notifyServer: false });
+      showToast(`failed to open terminal: ${err}`, { type: 'error' });
+      return;
+    }
+    if (!res.ok) {
+      removeTerminalPane(entry, pane, { notifyServer: false });
+      showToast((body && body.error) || `failed to open terminal (${res.status})`, { type: 'error' });
+      return;
+    }
+    pane.attach(body.id, { fromPrepare: cols !== null });
+  } finally {
+    terminalOpenInflight = false;
+  }
+}
+
+// Detach and remove a terminal pane. The pane is dropped immediately; the
+// /close POST goes out in the background so closing never waits on the
+// server (which may spend seconds signalling and reaping the shell).
+// `notifyServer` is false when the server already told us the process exited.
+function removeTerminalPane(entry, pane, { notifyServer = true } = {}) {
+  const sessionId = pane.sessionId;
+  disposePane(pane);
+  const idx = entry.panes.indexOf(pane);
+  if (idx >= 0) entry.panes.splice(idx, 1);
+  if (entry.activePane === pane) {
+    entry.activePane = entry.panes.find((p) => p.kind === 'agent') || entry.panes[0] || null;
+  }
+  renumberTerminals(entry);
+  layout();
+  if (entry.status === 'running') focusActivePane(entry);
+  if (notifyServer && sessionId) {
+    fetch(`/api/sessions/${sessionId}/close`, { method: 'POST' }).catch(() => { /* server unreachable */ });
+  }
+}
+
+// Build a tile, lay its panes out and open the xterm without contacting the
+// server. Returns { tile, entry, pane, term, fitAddon, cols, rows, dispose }.
+// cols/rows are the fitted dimensions; they may be null when the addon cannot
+// measure yet (e.g. hidden tab), in which case the caller omits them.
+function prepareTile(project, agent, name) {
+  const frag = tileTemplate.content.cloneNode(true);
+  const tile = frag.querySelector('.tile');
+  tile.dataset.sessionId = ''; // not known until the server accepts the session
+  tile.querySelector('.tile-title').textContent = basename(project);
+  tile.querySelector('.tile-title').title = project;
+  tile.querySelector('.tile-agent').textContent = agent + (name ? ` · ${name}` : '');
+  tilesEl.appendChild(tile);
+  const entry = { tile, panes: [], activePane: null, status: 'running' };
+  const pane = createPaneElement(entry, { kind: 'agent' });
+  entry.panes.push(pane);
+  entry.activePane = pane;
+  tile.querySelector('.tile-body').appendChild(pane.el);
+  updateGrid();
+  layoutTilePanes(entry);
+  wirePane(entry, pane);
+
+  const dispose = () => {
+    for (const p of [...entry.panes]) disposePane(p);
+    entry.panes = [];
+    tile.remove();
+    updateGrid();
+  };
+
+  return { tile, entry, pane, term: pane.term, fitAddon: pane.fitAddon,
+    cols: pane.initialCols, rows: pane.initialRows, dispose };
+}
+
+function createTile(session) {
+  const fromPrepare = !!session._prepared;
+  const prepared = session._prepared || prepareTile(session.project, session.agent, session.name);
+  const { tile, entry, pane } = prepared;
+  delete session._prepared;
+  tile.dataset.sessionId = session.id;
+
+  sessions.set(session.id, entry);
+  if (entry.pendingTerminalOpen) {
+    delete entry.pendingTerminalOpen;
+    openTerminalPane(entry);
+  }
+  if (activeId === null) setActive(session.id); else tile.classList.remove('active');
+
+  pane.attach(session.id, { fromPrepare });
+
+  tile.querySelector('.tile-terminal').addEventListener('click', () => openTerminalPane(entry));
 
   tile.querySelector('.tile-close').addEventListener('click', async () => {
     let closed = false;
@@ -1596,12 +1846,16 @@ function createTile(session) {
       closed = res.ok;
     } catch (_) { /* server unreachable */ }
     if (!closed) {
-      term.write('\r\n\x1b[2m[close failed; session still running]\x1b[0m\r\n');
+      pane.term.write('\r\n\x1b[2m[close failed; session still running]\x1b[0m\r\n');
       return;
     }
-    term.write('\r\n\x1b[2m[session closed]\x1b[0m\r\n');
+    pane.term.write('\r\n\x1b[2m[session closed]\x1b[0m\r\n');
     setStatus(entry, 'closed');
   });
+
+  // The agent pane is the tile itself: when it exits, the tile goes away
+  // (terminals are closed server-side by the cascade in the server).
+  pane.onExit = () => { if (entry.status !== 'closed') setStatus(entry, 'exited'); };
 }
 
 /* ---------- reconnect: rebuild tiles from server state ---------- */
@@ -1610,15 +1864,25 @@ async function restoreSessions() {
   try {
     const { res, body } = await fetchJSON('/api/sessions');
     if (!res.ok) return;
+    // Agent tiles first, then attach their terminal panes.
     for (const s of body.sessions) {
       if (s.status !== 'running') continue; // terminated sessions leave no tile behind
       if (s.workspace !== currentWorkspaceToken) continue;
-      if (!sessions.has(s.id)) {
-        createTile(s);
-      } else {
+      if (s.kind === 'terminal') continue;
+      if (!sessions.has(s.id)) createTile(s);
+      else {
         const entry = sessions.get(s.id);
         if (s.status !== entry.status) setStatus(entry, s.status);
       }
+    }
+    for (const s of body.sessions) {
+      if (s.kind !== 'terminal' || s.status !== 'running') continue;
+      if (s.workspace !== currentWorkspaceToken) continue;
+      const parent = sessions.get(s.parent_id);
+      if (!parent) continue; // parent lives in another workspace or is gone
+      if (parent.panes.some((p) => p.kind === 'terminal' && p.sessionId === s.id)) continue;
+      const pane = buildTerminalPane(parent, { focus: false });
+      pane.attach(s.id);
     }
   } catch (_) { /* ignore */ }
 }

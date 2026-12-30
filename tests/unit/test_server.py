@@ -104,6 +104,63 @@ def _make_create_handler(body: bytes):
     return handler, responses
 
 
+def test_handle_create_terminal_requires_parent():
+    handler, responses = _make_create_handler(json.dumps({"kind": "terminal"}).encode())
+    handler._handle_create()
+    assert responses == [(400, {"error": "parent must be a session id"})]
+
+
+def test_handle_create_terminal_rejects_agent_payload():
+    handler, responses = _make_create_handler(
+        json.dumps({"kind": "terminal", "parent": "p1", "agent": "omp"}).encode()
+    )
+    handler._handle_create()
+    assert responses == [(400, {"error": "terminal sessions take no project, agent, or name"})]
+
+
+def test_handle_create_terminal_rejects_bad_cols_type():
+    handler, responses = _make_create_handler(
+        json.dumps({"kind": "terminal", "parent": "p1", "cols": "wide"}).encode()
+    )
+    handler._handle_create()
+    assert responses == [(400, {"error": "cols and rows must be integers"})]
+
+
+def test_handle_create_terminal_dispatches_to_manager(monkeypatch):
+    captured = {}
+
+    class FakeSession:
+        def to_dict(self):
+            return {"id": "term-1", "kind": "terminal"}
+
+    def fake_create_terminal(parent_id, cols=None, rows=None):
+        captured["parent_id"] = parent_id
+        captured["cols"] = cols
+        captured["rows"] = rows
+        return FakeSession()
+
+    monkeypatch.setattr(server.MANAGER, "create_terminal", fake_create_terminal)
+    handler, responses = _make_create_handler(
+        json.dumps({"kind": "terminal", "parent": "agent-1", "cols": 100, "rows": 30}).encode()
+    )
+    handler._handle_create()
+    assert captured == {"parent_id": "agent-1", "cols": 100, "rows": 30}
+    assert responses == [(201, {"id": "term-1", "kind": "terminal"})]
+
+
+def test_handle_create_terminal_unknown_parent_is_400(monkeypatch):
+    def fake_create_terminal(parent_id, cols=None, rows=None):
+        raise ValueError("terminals can only be opened from an agent session")
+
+    monkeypatch.setattr(server.MANAGER, "create_terminal", fake_create_terminal)
+    handler, responses = _make_create_handler(
+        json.dumps({"kind": "terminal", "parent": "term-1"}).encode()
+    )
+    handler._handle_create()
+    assert responses[0][0] == 400
+    assert "agent session" in responses[0][1]["error"]
+
+
 def test_handle_create_rejects_invalid_theme():
     handler, responses = _make_create_handler(
         json.dumps({"project": "/tmp", "agent": "opencode", "theme": "banana"}).encode()
@@ -1031,6 +1088,8 @@ def test_workspaces_list_reports_running_sessions(tmp_path, monkeypatch):
         running.id = "s1"
         running.status = "running"
         running.workspace = research["token"]
+        running.kind = "agent"
+        running.parent_id = None
         server.MANAGER.sessions[running.id] = running
     try:
         handler, responses = _make_workspace_handler()
@@ -1273,3 +1332,177 @@ def test_do_get_root_with_workspace_serves_index():
     handler, responses = _root_handler("/?workspace=tok-abc")
     handler.do_GET()
     assert responses == [(200, {"static": "index.html"})]
+
+
+# ---------- terminal panes (sessions of kind "terminal") ----------
+
+
+def _spawn_agent(tmp_path, monkeypatch, manager=None, **kwargs):
+    monkeypatch.setattr(server.os, "forkpty", lambda: (4242, 90))
+    monkeypatch.setattr(server, "set_winsize", lambda fd, cols, rows: None)
+    monkeypatch.setattr(server.shutil, "which", lambda name: None)
+    monkeypatch.setattr(server, "_session_credential_bindings", lambda project: {})
+    monkeypatch.setattr(
+        server.threading, "Thread", lambda *a, **k: type("T", (), {"start": lambda self: None})()
+    )
+    mgr = manager or server.SessionManager()
+    return mgr, mgr.create_session(project=str(tmp_path), agent="opencode", name="", **kwargs)
+
+
+def test_create_terminal_spawns_login_shell(tmp_path, monkeypatch):
+    captured = {}
+
+    def fake_forkpty():
+        return (4242, 91)
+
+    monkeypatch.setattr(server.os, "forkpty", fake_forkpty)
+    monkeypatch.setattr(server, "set_winsize", lambda fd, cols, rows: None)
+    monkeypatch.setattr(server.shutil, "which", lambda name: None)
+    monkeypatch.setattr(server, "_session_credential_bindings", lambda project: {})
+    monkeypatch.setattr(
+        server.threading, "Thread", lambda *a, **k: type("T", (), {"start": lambda self: None})()
+    )
+    monkeypatch.setenv("SHELL", "/bin/zsh")
+
+    real_spawn = server.SessionManager._spawn
+
+    def spy_spawn(
+        self, project, cmd, env, winsize, workspace_token, *, kind, agent, name, parent_id=None
+    ):
+        captured["cmd"] = cmd
+        captured["project"] = project
+        captured["kind"] = kind
+        captured["agent"] = agent
+        captured["parent_id"] = parent_id
+        captured["env"] = env
+        return real_spawn(
+            self,
+            project,
+            cmd,
+            env,
+            winsize,
+            workspace_token,
+            kind=kind,
+            agent=agent,
+            name=name,
+            parent_id=parent_id,
+        )
+
+    monkeypatch.setattr(server.SessionManager, "_spawn", spy_spawn)
+
+    mgr = server.SessionManager()
+    parent = mgr.create_session(project=str(tmp_path), agent="opencode", name="")
+    term = mgr.create_terminal(parent.id, cols=100, rows=40)
+
+    assert captured["cmd"] == ["/bin/zsh", "-l"]
+    assert captured["project"] == str(tmp_path)  # resolved project dir of parent
+    assert captured["kind"] == "terminal"
+    assert captured["agent"] == "zsh"
+    assert captured["parent_id"] == parent.id
+    assert captured["env"]["TERM"] == "xterm-256color"
+    assert term.kind == "terminal"
+    assert term.parent_id == parent.id
+    assert term.workspace == parent.workspace
+    assert term.to_dict()["kind"] == "terminal"
+    assert term.to_dict()["parent_id"] == parent.id
+
+
+def test_create_terminal_requires_running_agent_parent(tmp_path, monkeypatch):
+    mgr, parent = _spawn_agent(tmp_path, monkeypatch)
+    parent.status = "exited"
+    with pytest.raises(ValueError, match="not running"):
+        mgr.create_terminal(parent.id)
+    with pytest.raises(ValueError, match="agent session"):
+        mgr.create_terminal("no-such-session")
+
+
+def test_create_terminal_rejects_terminal_parent(tmp_path, monkeypatch):
+    mgr, parent = _spawn_agent(tmp_path, monkeypatch)
+    term = mgr.create_terminal(parent.id)
+    with pytest.raises(ValueError, match="agent session"):
+        mgr.create_terminal(term.id)
+
+
+def test_create_terminal_rejects_partial_winsize(tmp_path, monkeypatch):
+    mgr, parent = _spawn_agent(tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match="cols and rows"):
+        mgr.create_terminal(parent.id, cols=80)
+    with pytest.raises(ValueError, match="cols and rows"):
+        mgr.create_terminal(parent.id, rows=24)
+    with pytest.raises(ValueError, match="2..500"):
+        mgr.create_terminal(parent.id, cols=1, rows=24)
+    with pytest.raises(ValueError, match="2..500"):
+        mgr.create_terminal(parent.id, cols=501, rows=24)
+
+
+def test_terminals_do_not_count_as_running_sessions(tmp_path, monkeypatch):
+    _isolated_registry(tmp_path, monkeypatch)
+    mgr, parent = _spawn_agent(tmp_path, monkeypatch)
+    term = mgr.create_terminal(parent.id)
+    counts = mgr.running_counts()
+    assert counts.get(parent.workspace) == 1
+    assert counts.get(term.workspace) == 1  # only the agent counted
+    mgr._finish(term, 0)
+    assert mgr.running_counts().get(parent.workspace) == 1
+
+
+def test_closing_agent_cascades_to_terminals(tmp_path, monkeypatch):
+    mgr, parent = _spawn_agent(tmp_path, monkeypatch)
+    term = mgr.create_terminal(parent.id)
+    closed = []
+    monkeypatch.setattr(mgr, "close", lambda sid: closed.append(sid) or 204)
+    mgr._finish(parent, 0)
+    assert closed == [term.id]
+
+
+def test_closing_agent_cascades_only_running_terminals(tmp_path, monkeypatch):
+    mgr, parent = _spawn_agent(tmp_path, monkeypatch)
+    term = mgr.create_terminal(parent.id)
+    term.status = "exited"
+    closed = []
+    monkeypatch.setattr(mgr, "close", lambda sid: closed.append(sid) or 204)
+    mgr._finish(parent, 0)
+    assert closed == []
+
+
+def test_terminal_exit_does_not_close_agent(tmp_path, monkeypatch):
+    mgr, parent = _spawn_agent(tmp_path, monkeypatch)
+    term = mgr.create_terminal(parent.id)
+    mgr._finish(term, 0)
+    assert parent.status == "running"
+
+
+def test_agent_start_command_unchanged(monkeypatch):
+    monkeypatch.setattr(server.shutil, "which", lambda name: "/usr/local/bin/arkai")
+    cmd = server._agent_start_command("omp", name="x")
+    assert cmd[:3] == ["/usr/local/bin/arkai", "agent", "start"]
+    assert "--session" in cmd
+
+
+def test_close_sends_sighup_to_terminal_shells(tmp_path, monkeypatch):
+    mgr, parent = _spawn_agent(tmp_path, monkeypatch)
+    term = mgr.create_terminal(parent.id)
+    signals = []
+
+    def killpg(pid, sig):
+        signals.append((pid, sig))
+        if sig == server.signal.SIGHUP:
+            term._finalized = True
+
+    monkeypatch.setattr(server.os, "killpg", killpg)
+    assert mgr.close(term.id) == 204
+    assert signals == [(term.pid, server.signal.SIGHUP)]
+    assert parent.status == "running"
+
+
+def test_close_sends_sigterm_to_agent_sessions(tmp_path, monkeypatch):
+    mgr, parent = _spawn_agent(tmp_path, monkeypatch)
+    signals = []
+
+    def killpg(pid, sig):
+        signals.append((pid, sig))
+        parent._finalized = True
+
+    monkeypatch.setattr(server.os, "killpg", killpg)
+    assert mgr.close(parent.id) == 204
+    assert signals[0] == (parent.pid, server.signal.SIGTERM)
