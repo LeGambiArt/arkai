@@ -118,8 +118,11 @@ leaves the log in place.
 
 Hovering a tile gives its terminal keyboard focus (focus follows
 mouse): moving the pointer over a tile without clicking makes that tile
-active and routes keyboard input to its terminal.
-Pressing `Ctrl+Alt+Arrow` moves focus to the tile in that direction (tiles are compared by their top-left corners; the nearest tile in the direction wins). The pointer is moved to the center of the newly focused tile so focus follows mouse stays consistent. On GNOME, disable the default Ctrl+Alt+Arrow workspace shortcuts for this to work.
+active and routes keyboard input to its terminal. After a keyboard
+navigation (`Ctrl+Alt+Arrow` or pane cycling) focus stays on the target
+until the pointer actually moves again; mere warping of the pointer does
+not hand focus back to whatever is underneath it.
+Pressing `Ctrl+Alt+Arrow` moves focus to the tile in that direction (tiles are compared by their top-left corners; the nearest tile in the direction wins). The pointer is moved to the center of the newly focused tile; that placement does not itself re-trigger focus follows mouse — only a real pointer move does. On GNOME, disable the default Ctrl+Alt+Arrow workspace shortcuts for this to work.
 Pressing `Ctrl+Alt+]` cycles the panes of the focused tile forward (and `Ctrl+Alt+[` backward) in pane order, wrapping at the ends; it is a no-op in a tile with a single pane. The combo is matched on the character the active keymap produces, not the physical key position. It works on layouts with direct or explicit-Ctrl+Alt bracket production (e.g. QWERTY, Linux AltGr layouts when Alt is held physically rather than via AltGr); text produced through AltGr/Option keeps its usual meaning and does not cycle. On macOS the Option-translated quote glyphs those keys yield are accepted as well. There is no single bracket-based binding that works on every keyboard map without user configuration: on Windows, AltGr is delivered as Ctrl+Alt and is indistinguishable from the combo at the browser level, so AltGr-produced brackets always type.
 Pressing `Shift+Enter` inside a tile's terminal sends a newline to the agent process instead of submitting the current input, matching the `Shift+Enter` behavior of a regular terminal. The browser terminal cannot report modifier state for Enter on its own, so the GUI forwards the xterm `modifyOtherKeys` sequence (`ESC [ 27 ; 2 ; 13 ~`), which the pi, omp and opencode TUIs recognise; plain `Enter` still submits.
 
