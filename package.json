@@ -11,13 +11,13 @@
     "test:behavior": "cucumber-js \"features/gui_js.feature\" --import \"features/steps/js_support/**/*.js\" --import \"features/steps/gui_js_steps.js\" --format progress"
   },
   "devDependencies": {
-    "@cucumber/cucumber": "12.9.0",
+    "@cucumber/cucumber": "13.3.0",
     "@eslint/js": "10.0.1",
-    "dompurify": "3.2.4",
+    "dompurify": "3.5.0",
     "eslint": "10.17.0",
     "globals": "17.15.1",
     "jsdom": "26.1.0",
-    "markdown-it": "14.1.0",
+    "markdown-it": "14.3.3",
     "prettier": "3.10.3"
   },
   "engines": {
