@@ -269,6 +269,27 @@ function isNavCombo(e) {
   return ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)
     && e.ctrlKey && e.altKey && !e.shiftKey && !e.metaKey;
 }
+// Ctrl+Alt+] / Ctrl+Alt+[ cycle panes inside a split tile (pane order, wrapping).
+// Same namespace as the tile navigation combo; browsers and GNOME leave these alone.
+// Matched on the character the active keymap produces, not the physical key:
+// On Linux/X11, getModifierState('AltGraph') distinguishes real AltGr from held
+// Ctrl+Alt; on Windows browsers cannot tell them apart, so text produced via an
+// AltGr mapping wins (typing, not cycling). macOS has no AltGr; Option+[/] yield
+// typographic quotes, and only those glyphs are accepted there.
+const PANE_CYCLE_FORWARD = new Set([']', '”', '’']);   // ']' + macOS Option-translated glyphs
+const PANE_CYCLE_BACKWARD = new Set(['[', '“', '‘']);  // '[' + macOS Option-translated glyphs
+function paneCycleDirection(e) {
+  const fwd = PANE_CYCLE_FORWARD.has(e.key);
+  const back = PANE_CYCLE_BACKWARD.has(e.key);
+  if (!fwd && !back) return 0;
+  if (!e.ctrlKey || !e.altKey) return 0;
+  if (typeof e.getModifierState === 'function' && e.getModifierState('AltGraph')) return 0;
+  if (e.metaKey) return 0;
+  return fwd ? 1 : -1;
+}
+function isPaneCycleCombo(e) {
+  return paneCycleDirection(e) !== 0;
+}
 // The agent TUIs (pi-tui for pi and omp, opencode/opentui) bind Shift+Enter to
 // "insert newline". xterm.js has no Kitty keyboard protocol / modifyOtherKeys
 // support, so it maps keyCode 13 to CR and drops Shift: the TUI sees a submit
@@ -477,11 +498,17 @@ window.addEventListener('pointercancel', (e) => {
 
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && drag) { endDrag(false); return; }
-  if (!isNavCombo(e)) return;       // Ctrl+Alt only
+  if (!isNavCombo(e) && !isPaneCycleCombo(e)) return;       // Ctrl+Alt only
   if (drag) return;                 // never navigate mid-drag
   if ((dialog && dialog.open) || (settingsDialog && settingsDialog.open)) return; // modal open: let native control handle it
   e.preventDefault();               // swallow combo so nothing else sees it
   e.stopPropagation();
+  if (isPaneCycleCombo(e)) {
+    const direction = paneCycleDirection(e);
+    // The active pane lives inside the active tile; no-op with nothing focused.
+    cyclePanes(sessions.get(activeId), direction);
+    return;
+  }
   navigateToTile(e.key);
 });
 
@@ -1541,6 +1568,17 @@ function setActivePane(entry, pane) {
   refreshPaneActive(entry);
   if (pane.term) { try { pane.term.focus(); } catch (_) { /* disposed */ } }
 }
+// Move the tile's focus to the next (]) or previous ([) pane in DOM order,
+// wrapping at the ends. No-op when the tile holds a single pane.
+function cyclePanes(entry, direction) {
+  const panes = entry && entry.panes;
+  if (!panes || panes.length < 2) return;
+  const current = entry.activePane && panes.includes(entry.activePane)
+    ? panes.indexOf(entry.activePane)
+    : (direction > 0 ? -1 : panes.length); // unknown start: next cycle selects the first/last pane
+  const next = (current + direction + panes.length) % panes.length;
+  setActivePane(entry, panes[next]);
+}
 
 function setStatus(entry, status) {
   entry.status = status;
@@ -1632,7 +1670,7 @@ function wirePane(entry, pane, { onExit } = {}) {
       if (pane.status === 'running') postSessionInput(pane.sessionId, SHIFT_ENTER_SEQUENCE);
       return false;
     }
-    return !(e.type === 'keydown' && isNavCombo(e));
+    return !(e.type === 'keydown' && (isNavCombo(e) || isPaneCycleCombo(e)));
   });
   let cols = null, rows = null;
   try { fitAddon.fit(); cols = term.cols; rows = term.rows; } catch (_) { /* not laid out yet */ }
