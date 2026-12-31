@@ -3,7 +3,11 @@
 Arkai reads YAML configuration from built-in defaults, the user
 configuration, and (when present) `.arkai.yaml` in the current project.
 Project values override user values; command-line options override
-configuration for that invocation.
+configuration for that invocation. The `server.*` namespace (the GUI server
+`enabled`, `port` and `cache_credentials`) is the exception: it is global-only,
+read from the user configuration file and the built-in defaults. Project
+`server.*` keys are ignored (with a warning) by `arkai config validate`, and the
+project-scope editors ignore and strip them.
 
 - User configuration: `~/.config/arkai/arkai.yaml`
 - Project configuration: `.arkai.yaml`
@@ -155,9 +159,9 @@ again.
 | `wtmcp.path`, `wtmcp.port` | MCP server executable and port; default port is `8080`. |
 | `wtmcp.workdir`, `wtmcp.config` | Optional working directory and base wtmcp config path. |
 | `wtmcp.plugins` | Project-level plugin entries injected into the wtmcp config. |
-| `server.enabled` | Set `false` to refuse `arkai server start`; defaults to `true`. |
-| `server.port` | GUI server port; defaults to `8765`. |
-| `server.cache_credentials` | Cache cloud-provider keychain credentials in the GUI server's memory for the lifetime of the process (never written to disk); defaults to `true`. Set `false` to prompt on every session. |
+| `server.enabled` | Set `false` to refuse `arkai server start`; defaults to `true`. Global-only. |
+| `server.port` | GUI server port; defaults to `8765`. Global-only. |
+| `server.cache_credentials` | Cache cloud-provider keychain credentials in the GUI server's memory for the lifetime of the process (never written to disk); defaults to `true`. Set `false` to prompt on every session. Global-only. |
 | `sandbox.enabled` | Set `false` to launch agents without the arapuca sandbox; defaults to `true`. |
 | `sandbox.disable` | Legacy inverse of `sandbox.enabled`; `true` also disables the sandbox. |
 | `sandbox.path` | `arapuca` executable path. |

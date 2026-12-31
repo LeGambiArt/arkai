@@ -179,20 +179,26 @@ class TestRegistryInvariants:
         assert not config_editor.allows_unset(mode)
 
 
-def _make_state(target=None, user=None, project=None):
-    """Build an _EditorState without curses (fixture for mutation tests)."""
+def _make_state(target=None, user=None, project=None, global_only=False):
+    """Build an _EditorState without curses (fixture for mutation tests).
+
+    Defaults to the project-scope editing path (``target_path=".arkai.yaml"``
+    distinct from the user config file); pass ``global_only=True`` to model
+    editing of the user config file.
+    """
     state = config_editor._EditorState.__new__(config_editor._EditorState)
     state.curses = None
     state.user = user if user is not None else {}
     state.project = project if project is not None else {}
     state.target = target if target is not None else state.project
     state.target_path = ".arkai.yaml"
+    state.global_only = global_only
     state.saved = False
     state.status = ""
     state.cursor = 0
     state.offset = 0
     state.merged = copy.deepcopy(config.DEFAULTS)
-    state.sources = resolve_field_sources(state.user, state.project)
+    state.sources = resolve_field_sources(state.user, state.project, global_only=global_only)
     state.rows = state._build_rows()
     return state
 
@@ -308,6 +314,42 @@ class TestCustomKeys:
         assert validate_custom_key("sandbox.profiles.p1.labels") is not None
         assert validate_custom_key("inference.profiles.fast.label") is not None
         assert validate_custom_key("agent.cloud.custom.providers.gw.routes") is not None
+
+    def test_project_mode_hides_server_group_and_custom_keys(self):
+        state = _make_state(
+            project={
+                "server": {"port": 8766},
+                "inference": {"port": 9000},
+                "plugin": {"a": 1},
+            }
+        )
+        groups = [label for kind, label, _ in state.rows if kind == "group"]
+        assert "Server" not in groups
+        assert "Inference" in groups
+        assert state._custom_keys() == ["plugin", "plugin.a"]
+        # The inert key is still in the target dict until the caller strips it
+        # on save; it must not leak into the effective merged view.
+        assert nested_get(state.merged, "server.port") == 8765
+
+    def test_global_mode_shows_server_group_and_keys(self):
+        state = _make_state(
+            user={"server": {"port": 8766}, "plugin": {"a": 1}},
+            target={"server": {"port": 8766}, "plugin": {"a": 1}},
+            global_only=True,
+        )
+        groups = [label for kind, label, _ in state.rows if kind == "group"]
+        assert "Server" in groups
+        assert "server.port" in state.sources
+
+    def test_project_mode_rejects_server_custom_key(self):
+        state = _make_state(project={"inference": {"port": 9000}})
+        assert validate_custom_key("server.extra", allow_global_only=state.global_only) is not None
+        assert validate_custom_key("plugin.extra", allow_global_only=state.global_only) is None
+
+    def test_project_mode_custom_key_error_message(self):
+        assert validate_custom_key("server", allow_global_only=False) == (
+            "server.* is a global setting; set it in the user config file"
+        )
 
     def test_parse_custom_value_yaml(self):
         assert parse_custom_value("42") == (True, "", 42)

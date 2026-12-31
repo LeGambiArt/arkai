@@ -151,11 +151,49 @@ def ingest_cli_options(subparsers: argparse._SubParsersAction) -> None:
     )
 
 
+# Keys in this subtree belong to the machine that hosts the Arkai GUI and
+# agent daemon, not to any project, so a project `.arkai.yaml` may not set
+# them: project values are dropped when the effective configuration is built,
+# and `arkai config validate` warns but does not reject them. They stay
+# editable in the user (global) configuration file.
+GLOBAL_ONLY_NAMESPACES: tuple[str, ...] = ("server",)
+
+
+def _strip_global_only(cfg: dict, namespaces: tuple[str, ...] = GLOBAL_ONLY_NAMESPACES) -> dict:
+    """Drop global-only namespaces from a configuration layer in place."""
+    for namespace in namespaces:
+        cfg.pop(namespace, None)
+    return cfg
+
+
+def _global_only_keys_present(cfg: dict) -> list[str]:
+    """Dotted global-only keys set in cfg (e.g. {"server.port": ...})."""
+    keys: list[str] = []
+    for namespace in GLOBAL_ONLY_NAMESPACES:
+        section = cfg.get(namespace)
+        if not isinstance(section, dict):
+            if namespace in cfg:
+                keys.append(namespace)
+            continue
+
+        def walk(prefix: str, node) -> None:
+            for key, value in node.items():
+                dotted = f"{prefix}.{key}"
+                if isinstance(value, dict):
+                    walk(dotted, value)
+                else:
+                    keys.append(dotted)
+
+        walk(namespace, section)
+    return keys
+
+
 def load_config(project_dir: str | None = ".") -> dict:
     """Load configuration from user and project, merge, return combined config.
 
     Precedence: defaults < user config < project config. If project_dir is None,
-    project configuration is ignored.
+    project configuration is ignored. Global-only namespaces (`server`) are
+    taken exclusively from the user config and defaults.
     """
     # Start with defaults (deep copy to prevent mutation of module-level DEFAULTS)
     config = copy.deepcopy(DEFAULTS)
@@ -171,6 +209,8 @@ def load_config(project_dir: str | None = ".") -> dict:
         project_config_path = os.path.join(project_dir, ".arkai.yaml")
         if os.path.exists(project_config_path):
             project_config = utils.load_yaml(project_config_path) or {}
+            if isinstance(project_config, dict):
+                project_config = _strip_global_only(copy.deepcopy(project_config))
             config = utils.merge_configs(config, project_config)
 
     return config
@@ -180,6 +220,7 @@ def validate_config(
     config: dict,
     require_model: bool = True,
     warn_missing_model: bool = True,
+    allow_global_only: bool = True,
 ) -> bool:
     """Validate config schema, required fields, mutual exclusivity.
 
@@ -188,11 +229,22 @@ def validate_config(
         require_model: If True, require inference.model.
             If False, allow missing model when inference service is available.
         warn_missing_model: If True, warn when inference.model is absent but optional.
+        allow_global_only: If False, project-scope validation: global-only
+            namespaces (`server`) present in the file are reported as warnings
+            and ignored (never valid config); used when validating a project
+            `.arkai.yaml`.
 
     Returns:
         True if valid, False if any errors found (errors printed to stderr).
     """
     valid = True
+
+    if not allow_global_only:
+        for key in _global_only_keys_present(config):
+            utils.warn(
+                f"{key} is a global setting; it is ignored in the project "
+                ".arkai.yaml and taken from the user config file"
+            )
 
     # Check agent name
     agent_name = get_config_value(config, "agent.name")
@@ -542,11 +594,13 @@ def cmd_config_validate(config_file: str | None = None) -> None:
     Args:
         config_file: Optional path to config file (default: .arkai.yaml)
     """
+    global_path = os.path.join(utils.get_config_home(), "arkai.yaml")
     if config_file is None:
         config_file = ".arkai.yaml"
+    is_project_scope = os.path.realpath(config_file) != os.path.realpath(global_path)
 
     cfg = utils.load_yaml(config_file)
-    if not validate_config(cfg, require_model=False):
+    if not validate_config(cfg, require_model=False, allow_global_only=not is_project_scope):
         sys.exit(2)
     utils.info(f"Configuration valid: {config_file}")
 
@@ -609,6 +663,7 @@ def cmd_config_init(
         else:
             user = utils.load_yaml(global_path) or {} if os.path.exists(global_path) else {}
             project = {}
+        project = _strip_global_only(copy.deepcopy(project))
         merged = utils.merge_configs(utils.merge_configs(copy.deepcopy(DEFAULTS), user), project)
         if not config_editor.run_editor(default_config, merged, user, project, config_file):
             utils.warn("Initialization cancelled; no configuration file written")
@@ -647,8 +702,12 @@ def cmd_config_edit(edit_global: bool = False, edit_project: bool = False) -> No
     else:
         user = utils.load_yaml(global_path) or {} if os.path.exists(global_path) else {}
         project = utils.load_yaml(project_path) or {} if os.path.exists(project_path) else {}
+    if target_path == global_path:
+        merged_project = project
+    else:
+        merged_project = _strip_global_only(copy.deepcopy(project))
     target = user if target_path == global_path else project
-    merged = utils.merge_configs(utils.merge_configs(copy.deepcopy(DEFAULTS), user), project)
+    merged = utils.merge_configs(utils.merge_configs(copy.deepcopy(DEFAULTS), user), merged_project)
 
     from arkai import config_editor
 

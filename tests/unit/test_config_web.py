@@ -649,18 +649,98 @@ class TestProjectConfig:
         assert payload["project"] == str(tmp_path)
         assert payload["schema"]["groups"]
 
-    def test_save_writes_only_selected_keys(self, tmp_path, monkeypatch):
+    def test_save_strips_server_keys_from_project_payload(self, tmp_path, monkeypatch):
         _config_home(tmp_path, monkeypatch)
         result = save_project_config(
             {
                 "hash": compute_hash({}),
-                "config": {"server": {"port": 8766, "cache_credentials": False}},
+                "config": {
+                    "server": {"port": 8766, "cache_credentials": False},
+                    "inference": {"port": 9000},
+                },
             },
             str(tmp_path),
         )
         assert result["written"] is True
         saved = utils.load_yaml(str(tmp_path / ".arkai.yaml"))
-        assert saved == {"server": {"port": 8766, "cache_credentials": False}}
+        assert saved == {"inference": {"port": 9000}}
+
+    def test_save_server_only_project_payload_writes_nothing(self, tmp_path, monkeypatch):
+        _config_home(tmp_path, monkeypatch)
+        result = save_project_config(
+            {
+                "hash": compute_hash({}),
+                "config": {"server": {"port": 8766}},
+            },
+            str(tmp_path),
+        )
+        assert result["written"] is False
+        assert not (tmp_path / ".arkai.yaml").exists()
+
+    def test_save_strips_inert_server_keys_from_existing_file(self, tmp_path, monkeypatch):
+        _config_home(tmp_path, monkeypatch)
+        existing = {"server": {"port": 8766}, "inference": {"port": 9000}}
+        (tmp_path / ".arkai.yaml").write_text(yaml.safe_dump(existing))
+        result = save_project_config(
+            {"hash": compute_hash(existing), "config": {}},
+            str(tmp_path),
+        )
+        assert result["written"] is True
+        saved = utils.load_yaml(str(tmp_path / ".arkai.yaml"))
+        assert saved == {"inference": {"port": 9000}}
+
+    def test_save_strips_server_only_existing_file_to_empty_mapping(self, tmp_path, monkeypatch):
+        _config_home(tmp_path, monkeypatch)
+        existing = {"server": {"port": 8766}}
+        (tmp_path / ".arkai.yaml").write_text(yaml.safe_dump(existing))
+        result = save_project_config(
+            {"hash": compute_hash(existing), "config": {}},
+            str(tmp_path),
+        )
+        assert result["written"] is True
+        assert utils.load_yaml(str(tmp_path / ".arkai.yaml")) == {}
+
+    def test_project_save_strips_inert_server_keys_with_delete_request(self, tmp_path, monkeypatch):
+        _config_home(tmp_path, monkeypatch)
+        existing = {"server": {"port": 8766}, "inference": {"port": 9000}}
+        (tmp_path / ".arkai.yaml").write_text(yaml.safe_dump(existing))
+        result = save_project_config(
+            {"hash": compute_hash(existing), "config": {}, "delete": True},
+            str(tmp_path),
+        )
+        # An explicit delete removes the file, regardless of its contents.
+        assert result["deleted"] is True
+        assert not (tmp_path / ".arkai.yaml").exists()
+
+    def test_project_schema_omits_server_group(self, tmp_path, monkeypatch):
+        schema = build_schema("project")
+        groups = [g["name"] for g in schema["groups"]]
+        assert "Server" not in groups
+        keys = [f["key"] for g in schema["groups"] for f in g["fields"]]
+        assert not any(k.startswith("server.") for k in keys)
+
+    def test_global_schema_includes_server_group(self):
+        schema = build_schema()
+        groups = [g["name"] for g in schema["groups"]]
+        assert "Server" in groups
+
+    def test_load_project_config_partitions_server_keys_as_global_only(self, tmp_path, monkeypatch):
+        _config_home(tmp_path, monkeypatch)
+        (tmp_path / ".arkai.yaml").write_text(
+            yaml.safe_dump(
+                {"server": {"port": 8766}, "inference": {"port": 9000}, "mytool": {"a": 1}}
+            )
+        )
+        payload = load_project_config(str(tmp_path))
+        # Server keys are not managed in the project scope; they surface as
+        # inert custom entries the GUI hides instead of an editable group.
+        assert "server" not in payload["config"]
+        custom = {entry["key"]: entry for entry in payload["custom_keys"]}
+        assert custom["server"]["global_only"] is True
+        assert "mytool" in custom
+        assert custom["mytool"].get("global_only") is not True
+        groups = [g["name"] for g in payload["schema"]["groups"]]
+        assert "Server" not in groups
 
     def test_project_overrides_global_in_merged_validation(self, tmp_path, monkeypatch):
         config_home = _config_home(tmp_path, monkeypatch)
@@ -689,14 +769,15 @@ class TestProjectConfig:
     def test_project_stale_hash_conflicts(self, tmp_path, monkeypatch):
         _config_home(tmp_path, monkeypatch)
         save_project_config(
-            {"hash": compute_hash({}), "config": {"server": {"cache_credentials": False}}},
+            {"hash": compute_hash({}), "config": {"inference": {"port": 9000}}},
             str(tmp_path),
         )
         stale_hash = compute_hash({})
-        # File now contains server.cache_credentials; saving with the pre-save hash must conflict.
+        # File changed on disk since the editor loaded it; the save must conflict
+        # rather than clobber it.
         with pytest.raises(GlobalConfigError) as exc_info:
             save_project_config(
-                {"hash": stale_hash, "config": {"server": {"cache_credentials": True}}},
+                {"hash": stale_hash, "config": {"inference": {"port": 9001}}},
                 str(tmp_path),
             )
         assert exc_info.value.conflict is True
@@ -709,7 +790,7 @@ class TestProjectConfig:
 
     def test_save_empty_config_with_delete_removes_existing_file(self, tmp_path, monkeypatch):
         _config_home(tmp_path, monkeypatch)
-        existing = {"server": {"port": 8765}}
+        existing = {"inference": {"port": 8081}}
         (tmp_path / ".arkai.yaml").write_text(yaml.safe_dump(existing))
         result = save_project_config(
             {"hash": compute_hash(existing), "config": {}, "delete": True},
@@ -732,7 +813,7 @@ class TestProjectConfig:
 
     def test_save_delete_with_stale_hash_conflicts(self, tmp_path, monkeypatch):
         _config_home(tmp_path, monkeypatch)
-        existing = {"server": {"port": 8765}}
+        existing = {"inference": {"port": 8081}}
         (tmp_path / ".arkai.yaml").write_text(yaml.safe_dump(existing))
         with pytest.raises(GlobalConfigError) as exc_info:
             save_project_config(
@@ -747,29 +828,25 @@ class TestProjectConfig:
         result = save_project_config(
             {
                 "hash": compute_hash({}),
-                "config": {"server": {"cache_credentials": False}},
+                "config": {"inference": {"port": 9000}},
                 "delete": True,
             },
             str(tmp_path),
         )
         assert result["written"] is True
         assert "deleted" not in result
-        assert utils.load_yaml(str(tmp_path / ".arkai.yaml")) == {
-            "server": {"cache_credentials": False}
-        }
+        assert utils.load_yaml(str(tmp_path / ".arkai.yaml")) == {"inference": {"port": 9000}}
 
-    def test_save_empty_config_leaves_existing_file_untouched(self, tmp_path, monkeypatch):
+    def test_save_empty_config_leaves_unmanaged_overrides_untouched(self, tmp_path, monkeypatch):
         _config_home(tmp_path, monkeypatch)
-        (tmp_path / ".arkai.yaml").write_text(
-            yaml.safe_dump({"server": {"cache_credentials": False}})
-        )
+        (tmp_path / ".arkai.yaml").write_text(yaml.safe_dump({"inference": {"port": 9000}}))
         result = save_project_config(
-            {"hash": compute_hash({"server": {"cache_credentials": False}}), "config": {}},
+            {"hash": compute_hash({"inference": {"port": 9000}}), "config": {}},
             str(tmp_path),
         )
         assert result["written"] is False
         saved = utils.load_yaml(str(tmp_path / ".arkai.yaml"))
-        assert saved == {"server": {"cache_credentials": False}}
+        assert saved == {"inference": {"port": 9000}}
 
     def test_save_with_unreadable_global_fails(self, tmp_path, monkeypatch):
         config_home = _config_home(tmp_path, monkeypatch)

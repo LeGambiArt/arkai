@@ -313,3 +313,25 @@ def step_check_config_inference_profile(context, name, model):
 def step_check_config_inference_model(context, model):
     assert context.config_data is not None, ".arkai.yaml was not created"
     assert context.config_data["inference"]["model"] == model
+
+
+@given("a project .arkai.yaml file with server keys")  # ty: ignore[call-non-callable]
+def step_project_config_with_server_keys(context):
+    context.config_file = ".arkai.yaml"
+    context.config_data = {
+        "agent": {"name": "opencode"},
+        "inference": {"backend": "llama-cpp", "model": "test.gguf"},
+        "server": {"port": 9999},
+    }
+
+
+@given("a global config file with server keys")  # ty: ignore[call-non-callable]
+def step_global_config_with_server_keys(context):
+    global_path = os.path.join(utils.get_config_home(), "arkai.yaml")
+    context.config_file = global_path
+    context.existing_files.add(global_path)
+    context.config_data = {
+        "agent": {"name": "opencode"},
+        "inference": {"backend": "llama-cpp", "model": "test.gguf"},
+        "server": {"port": 9999},
+    }
