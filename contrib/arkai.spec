@@ -8,7 +8,7 @@ Name:           arkai
 Version:        0.12.0
 Release:        %autorelease
 Summary:        Local AI workflow manager for coding agents
-License:        Apache-2.0
+License:        Apache-2.0 AND MIT AND BSD-3-Clause
 URL:            https://github.com/LeGambiArt/arkai
 Source0:        https://github.com/LeGambiArt/arkai/archive/refs/tags/v%{version}.tar.gz
 BuildArch:      noarch
@@ -19,6 +19,10 @@ BuildRequires:  python3dist(pytest)
 
 # Arkai's keychain integration is installed with the main package.
 Requires:       python3dist(keyring) >= 24.0
+
+# The GUI server uses zenity (or kdialog) to open the native folder picker;
+# either works, and the picker degrades gracefully when neither is installed.
+Recommends:     zenity
 
 %description
 %{_description}
