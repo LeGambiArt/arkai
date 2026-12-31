@@ -8,6 +8,7 @@
 #   ./ci/check.sh type         # Run type checker
 #   ./ci/check.sh unit         # Run unit tests
 #   ./ci/check.sh bdd          # Run BDD tests
+#   ./ci/check.sh behavior-js  # Run GUI behavior tests (cucumber-js)
 #   ./ci/check.sh coverage     # Generate coverage report
 
 set -e
@@ -27,6 +28,7 @@ command_tools() {
         type) echo "ty" ;;
         unit) echo "python pytest coverage" ;;
         bdd) echo "python behave coverage" ;;
+        behavior-js) echo "npm" ;;
         coverage) echo "python coverage" ;;
         *) echo "python ruff ty pytest behave coverage npm" ;;
     esac
@@ -139,18 +141,23 @@ check_unit() {
     coverage run --data-file="${PROJECT_ROOT}/.coverage.pytest" -m pytest "${PROJECT_ROOT}"/tests/unit/ -v
 }
 
+# behave reads behave.ini from the current working directory, so run from the
+# repository root; the config owns the exclusion of the JavaScript-tagged
+# feature (features/gui_js.feature, tag @gui_js). Do not pass --tags here:
+# a command-line --tags would replace the config value.
 check_bdd() {
     echo "Running BDD tests with behave..."
     if [[ $# -gt 0 ]]
     then
-        coverage run \
-            --data-file="${PROJECT_ROOT}/.coverage.behave" \
-            -m behave "${PROJECT_ROOT}"/features "$@"
+        (cd "${PROJECT_ROOT}" && coverage run --data-file="${PROJECT_ROOT}/.coverage.behave" -m behave features "$@")
     else
-        coverage run \
-            --data-file="${PROJECT_ROOT}/.coverage.behave" \
-            -m behave "${PROJECT_ROOT}"/features
+        (cd "${PROJECT_ROOT}" && coverage run --data-file="${PROJECT_ROOT}/.coverage.behave" -m behave features)
     fi
+}
+
+check_behavior_js() {
+    echo "Running GUI behavior tests (cucumber-js)..."
+    (cd "${PROJECT_ROOT}" && npm run test:behavior)
 }
 
 check_coverage() {
@@ -170,10 +177,10 @@ run_all() {
     echo "=========================================="
     echo ""
 
-    local format_ok=0 lint_ok=0 type_ok=0 unit_ok=0 bdd_ok=0 coverage_ok=0
-    local format_msg="" lint_msg="" type_msg="" unit_msg="" bdd_msg="" coverage_msg=""
+    local format_ok=0 lint_ok=0 type_ok=0 unit_ok=0 bdd_ok=0 behavior_js_ok=0 coverage_ok=0
+    local format_msg="" lint_msg="" type_msg="" unit_msg="" bdd_msg="" behavior_js_msg="" coverage_msg=""
 
-    echo "1/6: Checking code formatting..."
+    echo "1/7: Checking code formatting..."
     if check_format > /tmp/ci_format.log 2>&1; then
         echo "✓ Format check passed"
         format_ok=1
@@ -183,7 +190,7 @@ run_all() {
     fi
     echo ""
 
-    echo "2/6: Running linter..."
+    echo "2/7: Running linter..."
     if check_lint > /tmp/ci_lint.log 2>&1; then
         echo "✓ Linting passed"
         lint_ok=1
@@ -193,7 +200,7 @@ run_all() {
     fi
     echo ""
 
-    echo "3/6: Running type checker..."
+    echo "3/7: Running type checker..."
     if check_type > /tmp/ci_type.log 2>&1; then
         echo "✓ Type checking passed"
         type_ok=1
@@ -203,7 +210,7 @@ run_all() {
     fi
     echo ""
 
-    echo "4/6: Running unit tests..."
+    echo "4/7: Running unit tests..."
     if check_unit > /tmp/ci_unit.log 2>&1; then
         echo "✓ Unit tests passed"
         unit_ok=1
@@ -213,7 +220,7 @@ run_all() {
     fi
     echo ""
 
-    echo "5/6: Running BDD tests..."
+    echo "5/7: Running BDD tests..."
     if check_bdd > /tmp/ci_bdd.log 2>&1; then
         echo "✓ BDD tests passed"
         bdd_ok=1
@@ -223,7 +230,17 @@ run_all() {
     fi
     echo ""
 
-    echo "6/6: Generating coverage report..."
+    echo "6/7: Running JS behavior tests..."
+    if check_behavior_js > /tmp/ci_behavior_js.log 2>&1; then
+        echo "✓ JS behavior tests passed"
+        behavior_js_ok=1
+    else
+        echo "✗ JS behavior tests failed"
+        behavior_js_msg=$(cat /tmp/ci_behavior_js.log)
+    fi
+    echo ""
+
+    echo "7/7: Generating coverage report..."
     if check_coverage > /tmp/ci_coverage.log 2>&1; then
         echo "✓ Coverage report generated"
         coverage_ok=1
@@ -242,12 +259,13 @@ run_all() {
     echo "Type checking:     $([ $type_ok -eq 1 ] && echo '✓ PASSED' || echo '✗ FAILED')"
     echo "Unit tests:        $([ $unit_ok -eq 1 ] && echo '✓ PASSED' || echo '✗ FAILED')"
     echo "BDD tests:         $([ $bdd_ok -eq 1 ] && echo '✓ PASSED' || echo '✗ FAILED')"
+    echo "JS behavior tests: $([ $behavior_js_ok -eq 1 ] && echo '✓ PASSED' || echo '✗ FAILED')"
     echo "Coverage report:   $([ $coverage_ok -eq 1 ] && echo '✓ PASSED' || echo '✗ FAILED')"
     [ -n "$coverage_msg" ] && echo "  $coverage_msg"
     echo ""
 
     if [ $format_ok -eq 0 ] || [ $lint_ok -eq 0 ] || [ $type_ok -eq 0 ] || \
-       [ $unit_ok -eq 0 ] || [ $bdd_ok -eq 0 ] || [ $coverage_ok -eq 0 ]; then
+       [ $unit_ok -eq 0 ] || [ $bdd_ok -eq 0 ] || [ $behavior_js_ok -eq 0 ] || [ $coverage_ok -eq 0 ]; then
         echo "=========================================="
         echo "FAILURES"
         echo "=========================================="
@@ -256,6 +274,7 @@ run_all() {
         [ -n "$type_msg" ] && echo "Type checking: $type_msg" && echo ""
         [ -n "$unit_msg" ] && echo "Unit tests: $unit_msg" && echo ""
         [ -n "$bdd_msg" ] && echo "BDD tests: $bdd_msg" && echo ""
+        [ -n "$behavior_js_msg" ] && echo "JS behavior tests: $behavior_js_msg" && echo ""
         [ -n "$coverage_msg" ] && [ $coverage_ok -eq 0 ] && echo "Coverage: $coverage_msg" && echo ""
         echo "=========================================="
         return 1
@@ -288,7 +307,10 @@ case "$COMMAND" in
         check_unit
         ;;
     bdd)
-        check_bdd
+        check_bdd "$@"
+        ;;
+    behavior-js)
+        check_behavior_js
         ;;
     coverage)
         [[ "${2:-}" == "-f" ]] && shift && force="-f"
@@ -304,6 +326,7 @@ case "$COMMAND" in
         echo "  type      - Run type checker"
         echo "  unit      - Run unit tests"
         echo "  bdd       - Run BDD tests"
+        echo "  behavior-js - Run GUI behavior tests (cucumber-js)"
         echo "  coverage  - Generate coverage report"
         exit 1
         ;;

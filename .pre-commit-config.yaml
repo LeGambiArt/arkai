@@ -32,6 +32,13 @@ repos:
         types: [javascript]
         pass_filenames: false
 
+      - id: behavior-js
+        name: GUI behavior tests (JS)
+        entry: npm run test:behavior
+        language: system
+        types: [javascript]
+        pass_filenames: false
+
       - id: ty-check
         name: ty type checker
         entry: ty check
