@@ -1586,7 +1586,9 @@ function createPaneElement(entry, { kind, title }) {
     close.setAttribute('aria-label', 'Close terminal');
     close.innerHTML = CLOSE_ICON;
     close.addEventListener('click', () => removeTerminalPane(entry, pane));
-    bar.append(label, close);
+    const spacer = document.createElement('div');
+    spacer.className = 'spacer';
+    bar.append(label, spacer, close);
     el.appendChild(bar);
   }
   const paneBody = document.createElement('div');
