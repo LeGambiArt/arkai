@@ -81,6 +81,12 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 :root[data-theme-mode="dark"] #theme-btn .icon-moon { display: block; }
 :root[data-theme-mode="light"] #theme-btn .icon-sun { display: block; }
 :root[data-theme-mode="auto"] #theme-btn .icon-auto { display: block; }
+#fullscreen-btn { padding: 6px 8px; display: inline-flex; align-items: center; justify-content: center; }
+#fullscreen-btn svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+#fullscreen-btn:hover { border-color: var(--accent); }
+#fullscreen-btn .icon-compress { display: none; }
+:root[data-fullscreen="true"] #fullscreen-btn .icon-expand { display: none; }
+:root[data-fullscreen="true"] #fullscreen-btn .icon-compress { display: block; }
 
 .conn { font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); }
 .conn-ok { color: var(--success); }
