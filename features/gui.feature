@@ -37,6 +37,22 @@ Feature: Arkai GUI workspaces command group
     And the output contains "workspace=tok-research"
     And a session was created in workspace "Research"
 
+  Scenario: Session CLI passes --no-sandbox to the server payload
+    Given the GUI server is running
+    And the directory "/Home/User/project" exists
+    And a workspace registry with "Research" registered
+    When I run "arkai gui session --no-browser --no-sandbox --workspace Research /Home/User/project"
+    Then the exit code is 0
+    And the session was requested without sandbox
+
+  Scenario: Session CLI passes --force-sandbox to the server payload
+    Given the GUI server is running
+    And the directory "/Home/User/project" exists
+    And a workspace registry with "Research" registered
+    When I run "arkai gui session --no-browser --force-sandbox --workspace Research /Home/User/project"
+    Then the exit code is 0
+    And the session was requested with sandbox
+
   Scenario: Session that fails to start still prints the GUI link
     Given the GUI server is running
     And the directory "/Home/User/project" exists

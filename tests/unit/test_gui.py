@@ -52,6 +52,8 @@ def _namespace(**overrides):
         "local": False,
         "no_browser": True,
         "port": None,
+        "no_sandbox": False,
+        "force_sandbox": False,
     }
     defaults.update(overrides)
     return argparse.Namespace(**defaults)
@@ -316,6 +318,21 @@ def test_gui_session_builds_full_payload(running_server, tmp_path, monkeypatch, 
     }
     assert "reset_session" not in payload
     assert "workspace=tok-research" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("flag,expected", [("no_sandbox", False), ("force_sandbox", True)])
+def test_gui_session_sandbox_flags_reach_payload(
+    running_server, tmp_path, monkeypatch, capsys, flag, expected
+):
+    capture = []
+    _mock_requests(monkeypatch, capture)
+    project = tmp_path / "proj"
+    project.mkdir()
+
+    gui.cmd_gui_session(_namespace(directory=str(project), workspace="Workspace", **{flag: True}))
+
+    method, url, payload = capture[0]
+    assert payload["sandbox"] is expected
 
 
 def test_gui_session_unknown_workspace_fails_and_lists_available(

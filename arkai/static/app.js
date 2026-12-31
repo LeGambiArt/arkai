@@ -10,6 +10,7 @@ const form = document.getElementById('new-session-form');
 const projectInput = document.getElementById('ns-project');
 const agentSelect = document.getElementById('ns-agent');
 const nameInput = document.getElementById('ns-name');
+const sandboxInput = document.getElementById('ns-sandbox');
 const resetInput = document.getElementById('ns-reset');
 const configBox = document.getElementById('ns-config');
 const startBtn = document.getElementById('ns-start');
@@ -934,9 +935,18 @@ function populateAgents(body) {
   agentSelect.disabled = false;
 }
 
+// Prefill the sandbox checkbox with the effective configuration the server
+// reports for this project, so the checked state matches the boundary the
+// session would get from configuration alone.
+function prefillSandbox(body) {
+  if (typeof body.sandbox_enabled === 'boolean') sandboxInput.checked = body.sandbox_enabled;
+}
+
 function resetDialog() {
   projectInput.value = '';
   nameInput.value = '';
+  sandboxInput.checked = true;
+  sandboxInput.disabled = false;
   resetInput.checked = false;
   resetInput.disabled = false;
   agentSelect.innerHTML = '';
@@ -988,6 +998,7 @@ async function loadConfig() {
       `sandbox: ${body.sandbox_enabled ? 'enabled' : 'disabled'}\n` +
       `wtmcp: ${body.wtmcp_enabled ? 'enabled' : 'disabled'}`;
     populateAgents(body);
+    prefillSandbox(body);
     configOk = true;
     startBtn.disabled = false;
     projectConfigBtn.disabled = false;
@@ -1008,6 +1019,7 @@ async function loadDefaultAgent() {
     if (seq !== configSeq) return;
     if (!res.ok) throw new Error((body && body.error) || `status ${res.status}`);
     populateAgents(body);
+    prefillSandbox(body);
   } catch (_) {
     // Fall back to the supported agents so the dropdown is never empty.
     if (seq !== configSeq) return;
@@ -1087,7 +1099,14 @@ form.addEventListener('submit', async (ev) => {
   // fitted size instead of a server-side default it has to correct later.
   const prepared = prepareTile(project, agent, name);
   try {
-    const payload = { project, agent, name, theme: resolveTheme(getThemeMode()), workspace: currentWorkspaceToken };
+    const payload = {
+      project,
+      agent,
+      name,
+      theme: resolveTheme(getThemeMode()),
+      workspace: currentWorkspaceToken,
+      sandbox: sandboxInput.checked,
+    };
     if (volumes.length) payload.volumes = volumes;
     if (resetInput.checked && !name) payload.reset_session = true;
     if (prepared.cols !== null && prepared.rows !== null) {
@@ -1703,11 +1722,20 @@ function cyclePanes(entry, direction) {
   setActivePane(entry, panes[next]);
 }
 
+// The tile pill reports the sandbox state of the session (green = sandboxed,
+// red = not), not the process status; dead sessions' tiles are disposed.
+function setSandboxBadge(entry, sandboxed) {
+  const pill = entry.tile.querySelector('.pill');
+  if (!pill) return;
+  pill.textContent = sandboxed ? 'sandboxed' : 'unsandboxed';
+  pill.className = `pill pill-${sandboxed ? 'sandboxed' : 'unsandboxed'}`;
+  pill.title = sandboxed
+    ? 'Agent runs inside the arapuca sandbox'
+    : 'Agent runs without the arapuca sandbox';
+}
+
 function setStatus(entry, status) {
   entry.status = status;
-  const pill = entry.tile.querySelector('.pill');
-  pill.textContent = status;
-  pill.className = `pill pill-${status}`;
   if (status !== 'running') {
     entry.tile.classList.add('read-only');
     for (const pane of entry.panes) {
@@ -1991,6 +2019,9 @@ function createTile(session) {
   const { tile, entry, pane } = prepared;
   delete session._prepared;
   tile.dataset.sessionId = session.id;
+  // `sandboxed` is absent only when the running server predates the field;
+  // the sandbox default is enabled, so do not mark those sessions unsandboxed.
+  setSandboxBadge(entry, session.sandboxed !== false);
 
   sessions.set(session.id, entry);
   if (entry.pendingTerminalOpen) {

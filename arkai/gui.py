@@ -246,6 +246,10 @@ def cmd_gui_session(args: argparse.Namespace) -> None:
         payload["model"] = model
     if args.reset_session:
         payload["reset_session"] = True
+    if args.no_sandbox:
+        payload["sandbox"] = False
+    elif args.force_sandbox:
+        payload["sandbox"] = True
     if args.volumes:
         payload["volumes"] = args.volumes
     if args.theme:
@@ -340,6 +344,15 @@ def ingest_cli_options(subparsers: argparse._SubParsersAction) -> None:
         "--reset-session",
         action="store_true",
         help="Delete the directory's current session and start a new one",
+    )
+    sandbox_mode = session_parser.add_mutually_exclusive_group()
+    sandbox_mode.add_argument(
+        "--no-sandbox", action="store_true", help="Do not run the session's agent in the sandbox"
+    )
+    sandbox_mode.add_argument(
+        "--force-sandbox",
+        action="store_true",
+        help="Require the sandbox even if the configuration disables it",
     )
     session_parser.add_argument(
         "--volume",
