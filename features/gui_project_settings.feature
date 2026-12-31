@@ -5,20 +5,21 @@ Feature: GUI project configuration editor
   as an overlay on top of the global (user-scope) configuration, detects
   concurrent edits via a semantic hash, and writes only the checked values.
 
-  Scenario: Saving a valid project config writes only the selected managed keys
+  Scenario: A project save keeps server keys out of the project file
     Given no project config file exists
     When I save the project config with config:
       """
       server:
         port: 8766
         cache_credentials: false
+      inference:
+        port: 9000
       """
     Then the project configuration save succeeds
     And the project configuration file contains:
       """
-      server:
-        port: 8766
-        cache_credentials: false
+      inference:
+        port: 9000
       """
 
   Scenario: A project value that is invalid against the global layer is rejected
@@ -56,14 +57,40 @@ Feature: GUI project configuration editor
         chunk_size: 1024
       """
 
-  Scenario: Saving an out-of-range server port is rejected
-    Given no project config file exists
-    When I save the project config with config:
+  Scenario: Saving with an empty selection strips inert server overrides from the file
+    Given a project config file exists with:
       """
       server:
-        port: 70000
+        port: 8766
+      inference:
+        port: 9000
       """
-    Then the project configuration save fails with "server.port"
+    When I save the project config with config:
+      """
+      {}
+      """
+    Then the project configuration save succeeds
+    And the project configuration file contains:
+      """
+      inference:
+        port: 9000
+      """
+
+  Scenario: Saving with an empty selection strips a server-only project file to an empty mapping
+    Given a project config file exists with:
+      """
+      server:
+        port: 8766
+      """
+    When I save the project config with config:
+      """
+      {}
+      """
+    Then the project configuration save succeeds
+    And the project configuration file contains:
+      """
+      {}
+      """
 
   Scenario: Saving after the file changed on disk is rejected as a conflict
     Given a project config file exists with:
@@ -99,8 +126,8 @@ Feature: GUI project configuration editor
   Scenario: An explicit delete removes all project overrides
     Given a project config file exists with:
       """
-      server:
-        port: 8765
+      inference:
+        port: 8081
       """
     When I save the project config with an explicit delete request and config:
       """

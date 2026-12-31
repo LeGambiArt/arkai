@@ -14,8 +14,19 @@ from typing import Any
 import yaml
 
 from arkai import utils
-from arkai.config import DEFAULTS
+from arkai.config import DEFAULTS, GLOBAL_ONLY_NAMESPACES, _strip_global_only
 from arkai.sandbox import _is_valid_profile_name
+
+
+def _is_global_only_key(dotted: str) -> bool:
+    root = str(dotted).split(".", 1)[0]
+    return root in GLOBAL_ONLY_NAMESPACES
+
+
+def _global_only_group(group: str) -> bool:
+    fields = FIELD_GROUPS.get(group)
+    return bool(fields) and all(_is_global_only_key(field.key) for field in fields)
+
 
 UNSET_LABEL = "(unset)"
 
@@ -272,9 +283,12 @@ def _layer_source(user: dict, project: dict, key: str) -> str:
     return "default"
 
 
-def resolve_field_sources(user: dict, project: dict) -> dict[str, str]:
+def resolve_field_sources(user: dict, project: dict, global_only: bool = True) -> dict[str, str]:
     """Map every registry key to its effective-value source layer."""
-    return {field.key: _layer_source(user, project, field.key) for field in ALL_FIELDS}
+    fields = ALL_FIELDS
+    if not global_only:
+        fields = tuple(f for f in ALL_FIELDS if not _is_global_only_key(f.key))
+    return {field.key: _layer_source(user, project, field.key) for field in fields}
 
 
 def validate_provider_id(existing: list[str], provider_id: str) -> str | None:
@@ -311,12 +325,14 @@ def validate_provider_field(field: Field, raw: str) -> tuple[bool, str, Any]:
     return validate_input(field, raw)
 
 
-def validate_custom_key(key: str) -> str | None:
+def validate_custom_key(key: str, allow_global_only: bool = True) -> str | None:
     """Validate a dotted custom key name; None when valid, else an error."""
     if not key:
         return "key must not be empty"
     if any(not part for part in key.split(".")):
         return "key segments must not be empty"
+    if not allow_global_only and _is_global_only_key(key):
+        return "server.* is a global setting; set it in the user config file"
     if key in {f.key for f in ALL_FIELDS} or key in {spec.prefix for spec in COLLECTIONS}:
         return "key is already managed by the editor; edit it in its group instead"
     for spec in COLLECTIONS:
@@ -504,12 +520,20 @@ class _EditorState:
         self.user = user
         self.project = project
         self.target_path = target_path
+        self.global_only = self._editing_global_file()
         self.saved = False
-        self.sources = resolve_field_sources(user, project)
+        self.sources = resolve_field_sources(user, project, global_only=self.global_only)
         self.rows = self._build_rows()
         self.cursor = 0  # index into self.rows
         self.offset = 0
         self.status = ""
+
+    def _editing_global_file(self) -> bool:
+        """True when the file being edited is the user (global) config."""
+        import os
+
+        global_path = os.path.join(utils.get_config_home(), "arkai.yaml")
+        return os.path.realpath(self.target_path) == os.path.realpath(global_path)
 
     def _refresh_layers(self) -> None:
         """Recompute the effective config and source tags after an edit.
@@ -520,9 +544,11 @@ class _EditorState:
         """
         merged = copy.deepcopy(DEFAULTS)
         for layer in (self.user, self.project):
+            if not self.global_only:
+                layer = _strip_global_only(copy.deepcopy(layer))
             merged = utils.merge_configs(merged, layer)
         self.merged = merged
-        self.sources = resolve_field_sources(self.user, self.project)
+        self.sources = resolve_field_sources(self.user, self.project, global_only=self.global_only)
 
     def _group_prefix(self, group: str) -> str | None:
         """Return the config namespace a field group owns, if any."""
@@ -532,6 +558,10 @@ class _EditorState:
     def _build_rows(self):
         rows = []
         for group, fields in FIELD_GROUPS.items():
+            if not self.global_only and _global_only_group(group):
+                # `server.*` is a global-only namespace; editing it in the
+                # project file would be dropped on read, so hide it there.
+                continue
             rows.append(("group", group, None))
             for field in fields:
                 rows.append(("field", field.label, field))
@@ -556,6 +586,7 @@ class _EditorState:
     def _custom_keys(self) -> list[str]:
         """List dotted keys present in the file but not managed by the editor."""
         managed = {f.key for f in ALL_FIELDS} | {spec.prefix for spec in COLLECTIONS}
+        hide_global_only = not self.global_only
 
         def has_managed_descendant(prefix: str, value) -> bool:
             for key, child in value.items():
@@ -571,6 +602,9 @@ class _EditorState:
                 return
             for key, child in value.items():
                 dotted = f"{prefix}.{key}" if prefix else key
+                if hide_global_only and _is_global_only_key(dotted):
+                    # Inert in project files; hide from the custom key list.
+                    continue
                 if dotted in managed:
                     # Managed prefixes hide their children; those keys are
                     # edited through the registry rows or collection modals.
@@ -906,7 +940,7 @@ class _EditorState:
         )
         if key is None or key == "":
             return
-        error = validate_custom_key(key)
+        error = validate_custom_key(key, allow_global_only=self.global_only)
         if error:
             self.status = f"Invalid key: {error}"
             return

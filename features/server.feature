@@ -15,7 +15,7 @@ Feature: Arkai GUI Server Lifecycle
     And the workspaces were reset
 
   Scenario: Start server when server.enabled is false fails
-    Given a valid .arkai.yaml file with server enabled false
+    Given a valid global config file with server enabled false
     And the server is not running
     When I run "arkai server start"
     Then the exit code is 1
@@ -29,7 +29,7 @@ Feature: Arkai GUI Server Lifecycle
     And the error contains "server.port"
 
   Scenario: Validate configuration with bad server.port fails
-    Given a valid .arkai.yaml file with server port 1
+    Given a valid global config file with server port 1
     When I run "arkai config validate"
     Then the exit code is 2
     And the error contains "server.port"

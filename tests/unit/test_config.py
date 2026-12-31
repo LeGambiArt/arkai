@@ -60,6 +60,55 @@ class TestConfigLoading:
         cfg = config.load_config(None)
         assert cfg["agent"]["name"] == "opencode"
 
+    def test_load_config_ignores_project_server_keys(self, tmp_path, monkeypatch):
+        config_dir = tmp_path / "arkai"
+        config_dir.mkdir()
+        user_config = config_dir / "arkai.yaml"
+        user_config.write_text("server:\n  port: 8765\n")
+
+        project_config = tmp_path / ".arkai.yaml"
+        project_config.write_text(
+            "server:\n  port: 9999\n  enabled: false\nagent:\n  name: crush\n"
+        )
+
+        monkeypatch.setattr(utils, "get_config_home", lambda: str(config_dir))
+        monkeypatch.chdir(tmp_path)
+
+        cfg = config.load_config(str(tmp_path))
+        assert cfg["server"]["port"] == 8765  # From user config, project ignored
+        assert cfg["server"]["enabled"] is True
+        assert cfg["agent"]["name"] == "crush"  # Non-global project keys still apply
+
+    def test_load_config_project_server_only_falls_back_to_defaults(self, tmp_path, monkeypatch):
+        config_dir = tmp_path / "arkai"
+        config_dir.mkdir()
+
+        project_config = tmp_path / ".arkai.yaml"
+        project_config.write_text("server:\n  port: 9999\n")
+
+        monkeypatch.setattr(utils, "get_config_home", lambda: str(config_dir))
+        monkeypatch.chdir(tmp_path)
+
+        cfg = config.load_config(str(tmp_path))
+        assert cfg["server"]["port"] == 8765
+
+    def test_validate_config_warns_but_accepts_project_server_keys(self, capsys):
+        cfg = {
+            "agent": {"name": "opencode"},
+            "inference": {"backend": "llama-cpp", "model": "test.gguf"},
+            "server": {"port": 8766},
+        }
+        assert config.validate_config(cfg, require_model=False, allow_global_only=False) is True
+        assert "server.port is a global setting" in capsys.readouterr().err
+
+    def test_validate_config_allows_global_server_keys(self):
+        cfg = {
+            "agent": {"name": "opencode"},
+            "inference": {"backend": "llama-cpp", "model": "test.gguf"},
+            "server": {"port": 8766},
+        }
+        assert config.validate_config(cfg, require_model=False, allow_global_only=True) is True
+
 
 class TestConfigValidation:
     def test_validate_cloud_default_setting(self):

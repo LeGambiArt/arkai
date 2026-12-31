@@ -24,7 +24,7 @@ from arkai.cloud_provider import (
     _normalize_api_key,
     _normalize_base_url,
 )
-from arkai.config import DEFAULTS, MODEL_SETTINGS
+from arkai.config import DEFAULTS, GLOBAL_ONLY_NAMESPACES, MODEL_SETTINGS
 from arkai.config_editor import (
     _MISSING,
     ALL_FIELDS,
@@ -69,20 +69,32 @@ _SKILLS_FIELD = Field("skills.directories", "Skills directories", "str")
 _EXTRA_MANAGED_KEYS = {"skills.directories"}
 
 
-def _managed_keys() -> set[str]:
-    return {field.key for field in ALL_FIELDS} | _EXTRA_MANAGED_KEYS | set(_MANAGED_PREFIXES)
+def _is_global_only_key(dotted: str) -> bool:
+    root = str(dotted).split(".", 1)[0]
+    return root in GLOBAL_ONLY_NAMESPACES or any(
+        str(dotted).startswith(ns + ".") for ns in GLOBAL_ONLY_NAMESPACES
+    )
 
 
-def partition(user: dict) -> tuple[dict, list[dict]]:
+def _managed_keys(scope: str = "global") -> set[str]:
+    keys = {field.key for field in ALL_FIELDS} | _EXTRA_MANAGED_KEYS | set(_MANAGED_PREFIXES)
+    if scope == "project":
+        keys = {k for k in keys if not _is_global_only_key(k)}
+    return keys
+
+
+def partition(user: dict, scope: str = "global") -> tuple[dict, list[dict]]:
     """Split a user config into managed keys and unmanaged (custom) entries.
 
     Returns ``(managed, custom_keys)`` where ``managed`` keeps every key the
     GUI manages (its whole subtree) and ``custom_keys`` lists every unmanaged
-    subtree as ``{"key": dotted, "yaml": <YAML text>}``.
+    subtree as ``{"key": dotted, "yaml": <YAML text>}``. In the project scope,
+    global-only namespaces (``server``) are reported as custom keys flagged
+    ``global_only`` so the editor can hide them; they are dropped on save.
     """
     managed: dict = {}
     custom: list[dict] = []
-    managed_keys = _managed_keys()
+    managed_keys = _managed_keys(scope)
 
     def is_parent_of_managed(d: str) -> bool:
         prefix = d + "."
@@ -99,7 +111,10 @@ def partition(user: dict) -> tuple[dict, list[dict]]:
                 walk(value, d)
                 continue
             text = yaml.safe_dump(value, default_flow_style=False).strip()
-            custom.append({"key": d, "yaml": text})
+            entry = {"key": d, "yaml": text}
+            if scope == "project" and _is_global_only_key(d):
+                entry["global_only"] = True
+            custom.append(entry)
 
     walk(user, "")
     return managed, custom
@@ -235,14 +250,26 @@ def _collection_json(spec) -> dict:
     }
 
 
-def build_schema() -> dict:
-    """Return the serialized field registry consumed by the GUI dialog."""
+def build_schema(scope: str = "global") -> dict:
+    """Return the serialized field registry consumed by the GUI dialog.
+
+    The project scope omits global-only namespaces (``server``); the user's
+    machine hosts the GUI, so those keys may only live in the global file.
+    """
     groups = []
     for name, fields in config_editor.FIELD_GROUPS.items():
+        if scope == "project" and _global_only_fields(fields):
+            continue
         groups.append({"name": name, "fields": [_field_json(field) for field in fields]})
     groups.append({"name": "Skills", "fields": [_skills_field_json()]})
     collections = [_collection_json(spec) for spec in COLLECTIONS]
     return {"groups": groups, "collections": collections}
+
+
+def _global_only_fields(fields) -> bool:
+    return bool(fields) and all(
+        field.key.split(".", 1)[0] in GLOBAL_ONLY_NAMESPACES for field in fields
+    )
 
 
 # --- load -----------------------------------------------------------------
@@ -274,14 +301,14 @@ def load_global_config() -> dict:
     """Return the GET /api/global-config payload."""
     path = global_config_path()
     user = _read_yaml_dict(path)
-    managed, custom = partition(user)
+    managed, custom = partition(user, scope="global")
     _check_json_representable(managed)
     return {
         "path": path,
         "hash": compute_hash(user),
         "config": managed,
         "custom_keys": custom,
-        "schema": build_schema(),
+        "schema": build_schema("global"),
     }
 
 
@@ -294,14 +321,14 @@ def load_project_config(project_dir: str) -> dict:
     """Return the GET /api/project-config payload for project_dir."""
     path = project_config_path(project_dir)
     user = _read_yaml_dict(path)
-    managed, custom = partition(user)
+    managed, custom = partition(user, scope="project")
     _check_json_representable(managed)
     return {
         "path": path,
         "hash": compute_hash(user),
         "config": managed,
         "custom_keys": custom,
-        "schema": build_schema(),
+        "schema": build_schema("project"),
         "project": project_dir,
     }
 
@@ -626,13 +653,13 @@ def _validate_collections(config: dict) -> list[dict]:
     return errors
 
 
-def _apply_custom_keys(final: dict, custom_keys: Any) -> list[dict]:
+def _apply_custom_keys(final: dict, custom_keys: Any, scope: str = "global") -> list[dict]:
     errors: list[dict] = []
     if not isinstance(custom_keys, list):
         return [_error("custom_keys", "must be a list of {key, yaml} entries")]
     if len(custom_keys) > 1000:
         return [_error("custom_keys", "too many custom keys (max 1000)")]
-    managed_keys = _managed_keys()
+    managed_keys = _managed_keys(scope)
 
     def clobbers_managed(d: str) -> bool:
         prefix = d + "."
@@ -648,6 +675,12 @@ def _apply_custom_keys(final: dict, custom_keys: Any) -> list[dict]:
             errors.append(_error("custom_keys", "entry key must be a string"))
             continue
         key = key.strip()
+        if scope == "project" and _is_global_only_key(key):
+            if entry.get("global_only") is True:
+                # Inert key carried over from the existing project file: drop it.
+                continue
+            errors.append(_error(key, f"{key} is a global setting; set it in the user config file"))
+            continue
         problem = config_editor.validate_custom_key(key)
         if problem:
             errors.append(_error(key, problem))
@@ -758,26 +791,36 @@ def save_project_config(body: dict, project_dir: str) -> dict:
         )
 
     working = copy.deepcopy(config)
+    # Drop global-only namespaces outright: a project file may not carry them.
+    for namespace in GLOBAL_ONLY_NAMESPACES:
+        nested_delete(working, namespace)
     errors = _validate_managed_fields(working)
     errors.extend(_validate_collections(working))
     if errors:
         raise GlobalConfigError(errors)
 
     final = working
-    errors.extend(_apply_custom_keys(final, custom_keys))
+    errors.extend(_apply_custom_keys(final, custom_keys, scope="project"))
     if errors:
         raise GlobalConfigError(errors)
 
     if not final:
-        # An explicitly requested deletion (the GUI asked to drop every override)
-        # removes a previously non-empty project file; an empty selection stays a
-        # no-op so unticking every box leaves the file untouched.
+        current_had_global_only = isinstance(current, dict) and any(
+            k in current for k in GLOBAL_ONLY_NAMESPACES
+        )
         if body.get("delete") and current:
             try:
                 os.remove(path)
             except FileNotFoundError:
                 pass
             return {"path": path, "hash": compute_hash({}), "written": True, "deleted": True}
+        if current_had_global_only:
+            # Save strips inert global-only keys: the project file is
+            # rewritten without them (an empty mapping if nothing else
+            # remains), never silently left in place.
+            scrubbed = {k: v for k, v in current.items() if k not in GLOBAL_ONLY_NAMESPACES}
+            utils.save_yaml(path, scrubbed)
+            return {"path": path, "hash": compute_hash(scrubbed), "written": True}
         return {"path": path, "hash": compute_hash(current), "written": False}
 
     merged = utils.merge_configs(copy.deepcopy(DEFAULTS), global_user_config())

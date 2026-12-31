@@ -101,6 +101,9 @@ wtmcp: {} # Default mapping; replace {} with entries from the commented block to
 #   config: null # Default: use wtmcp's normal config; optionally set a base config path.
 #   plugins: [] # Default: no injected entries; a non-empty list is read from project .arkai.yaml.
 
+# Global-only keys. Set them in the user config file; a project .arkai.yaml
+# with `server:` keys is ignored (with a warning) by `arkai config validate` and those keys are
+# ignored when the effective configuration is built.
 server: {} # Default mapping; replace {} with entries from the commented block to override.
 # server:
 #   enabled: true # Default; set false to refuse `arkai server start`.

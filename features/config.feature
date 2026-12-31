@@ -36,6 +36,17 @@ Feature: Configuration Management
     And the output contains "Configuration valid"
     And the error contains "No model configured"
 
+  Scenario: Project validate warns about server keys but succeeds
+    Given a project .arkai.yaml file with server keys
+    When I run "arkai config validate"
+    Then the exit code is 0
+    And the error contains "server.port is a global setting"
+
+  Scenario: Global validate accepts server keys
+    Given a global config file with server keys
+    When I run "arkai config validate --file /Home/User/.config/arkai/arkai.yaml"
+    Then the exit code is 0
+
   Scenario: Initialize new configuration
     Given no .arkai.yaml file exists
     When I run "arkai config init"

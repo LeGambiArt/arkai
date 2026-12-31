@@ -1,6 +1,7 @@
 """Step definitions for the arkai GUI server lifecycle features."""
 
 import contextlib
+import os
 import sys
 from io import StringIO
 from unittest.mock import MagicMock, patch
@@ -19,10 +20,12 @@ def _state_path(context):
     return server_module.server_state_path(context.server_port)
 
 
-@given("a valid .arkai.yaml file with server enabled false")  # ty: ignore[call-non-callable]
-def step_config_server_disabled(context):
-    """Create a config with the GUI server disabled."""
-    context.config_file = ".arkai.yaml"
+@given("a valid global config file with server enabled false")  # ty: ignore[call-non-callable]
+def step_global_config_server_disabled(context):
+    """Create the global user config with the GUI server disabled."""
+    global_path = os.path.join(utils.get_config_home(), "arkai.yaml")
+    context.config_file = global_path
+    context.existing_files.add(global_path)
     context.config_data = {
         "agent": {"name": "opencode"},
         "inference": {"backend": "llama-cpp", "model": "test.gguf"},
@@ -30,10 +33,12 @@ def step_config_server_disabled(context):
     }
 
 
-@given("a valid .arkai.yaml file with server port {port:d}")  # ty: ignore[call-non-callable]
-def step_config_server_port(context, port):
-    """Create a config with an out-of-range GUI server port."""
-    context.config_file = ".arkai.yaml"
+@given("a valid global config file with server port {port:d}")  # ty: ignore[call-non-callable]
+def step_global_config_server_port(context, port):
+    """Create the global user config with an out-of-range GUI server port."""
+    global_path = os.path.join(utils.get_config_home(), "arkai.yaml")
+    context.config_file = global_path
+    context.existing_files.add(global_path)
     context.config_data = {
         "agent": {"name": "opencode"},
         "inference": {"backend": "llama-cpp", "model": "test.gguf"},
