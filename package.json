@@ -13,7 +13,7 @@
   "devDependencies": {
     "@cucumber/cucumber": "12.9.0",
     "@eslint/js": "10.0.1",
-    "dompurify": "3.2.4",
+    "dompurify": "3.5.0",
     "eslint": "10.17.0",
     "globals": "17.15.1",
     "jsdom": "26.1.0",
