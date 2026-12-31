@@ -3137,21 +3137,6 @@ function managedKeys() {
   return keys;
 }
 
-function validateCustomKeyClient(key) {
-  const k = key.trim();
-  if (!k) return 'key must not be empty';
-  if (k.split('.').some(p => !p)) return 'key segments must not be empty';
-  const managed = managedKeys();
-  if (managed.has(k)) return 'key is already managed by Arkai; edit it in its group instead';
-  for (const prefix of managedPrefixes()) {
-    if (k.startsWith(prefix + '.')) return 'keys inside a profile are added from the profile editor';
-  }
-  for (const m of managed) {
-    if (m.startsWith(k + '.')) return 'key is a prefix of a managed key; edit the group instead';
-  }
-  return null;
-}
-
 function renderCustomPanel() {
   const panel = document.createElement('div');
   panel.className = 'settings-panel';
@@ -3228,6 +3213,31 @@ function renderCustomPanel() {
 
 /* --- open / fetch --- */
 
+function isGlobalOnlyKey(key) {
+  const k = String(key || '').trim();
+  return k === 'server' || k.startsWith('server.');
+}
+
+function isGlobalOnlyEntry(entry) {
+  return !!(entry && (entry.global_only || isGlobalOnlyKey(entry.key)));
+}
+
+function validateCustomKeyClient(key) {
+  const k = key.trim();
+  if (!k) return 'key must not be empty';
+  if (k.split('.').some(p => !p)) return 'key segments must not be empty';
+  if (inProjectMode() && isGlobalOnlyKey(k)) return 'server.* is a global setting; set it in the global configuration';
+  const managed = managedKeys();
+  if (managed.has(k)) return 'key is already managed by Arkai; edit it in its group instead';
+  for (const prefix of managedPrefixes()) {
+    if (k.startsWith(prefix + '.')) return 'keys inside a profile are added from the profile editor';
+  }
+  for (const m of managed) {
+    if (m.startsWith(k + '.')) return 'key is a prefix of a managed key; edit the group instead';
+  }
+  return null;
+}
+
 function openSettingsDialog(args) {
   args = args || { mode: 'global' };
   const mode = args.mode === 'project' ? 'project' : 'global';
@@ -3249,7 +3259,11 @@ function openSettingsDialog(args) {
         project: body.project || null,
         hash: body.hash,
         config: structuredCloneSafe(body.config),
-        custom: Array.isArray(body.custom_keys) ? body.custom_keys.map(e => ({ key: e.key, yaml: e.yaml })) : [],
+        custom: Array.isArray(body.custom_keys)
+          ? body.custom_keys
+              .filter(e => !(mode === 'project' && isGlobalOnlyEntry(e)))
+              .map(e => ({ key: e.key, yaml: e.yaml }))
+          : [],
         schema: body.schema,
         path: body.path,
         tab: null,
