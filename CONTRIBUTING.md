@@ -31,7 +31,9 @@ npm ci
 JavaScript formatting and linting are driven by npm scripts in
 `package.json` (Prettier and ESLint, configured in `.prettierrc.json`,
 `.prettierignore`, and `eslint.config.js`); vendored or minified files
-are excluded. The same commands are used by `ci/check.sh`, the
+are excluded. `npm run test:behavior` runs the cucumber-js/jsdom GUI
+behavior suite under `features/gui_js.feature` and `features/steps/`.
+The same commands are used by `ci/check.sh`, the
 pre-commit hooks, and the GitHub CI workflow.
 
 ## Tests and checks
@@ -50,6 +52,7 @@ The script also supports running checks individually:
 ./ci/check.sh type
 ./ci/check.sh unit
 ./ci/check.sh bdd
+./ci/check.sh behavior-js
 ./ci/check.sh coverage
 ```
 
@@ -58,7 +61,9 @@ correctness, including invalid input, negative paths, and expected
 failures. Changes to user-visible CLI behavior or configuration behavior
 must also have Behave BDD coverage under `features/`. Keep those
 scenarios focused on observable behavior, and keep unit tests for
-lower-level logic and edge cases.
+lower-level logic and edge cases. `features/gui_js.feature` is tagged
+`@gui_js`; Python behave skips it via `behave.ini` (`tags = not @gui_js`),
+and `./ci/check.sh bdd` is the way to run the Python suite.
 
 ## Documentation
 

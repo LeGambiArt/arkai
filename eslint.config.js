@@ -37,6 +37,16 @@ export default [
     },
   },
   {
+    // Cucumber-js/jsdom behavior suite; runs as ES modules under Node.
+    files: ['features/steps/js_support/**/*.js', 'features/steps/gui_js_steps.js'],
+    languageOptions: {
+      sourceType: 'module',
+      globals: {
+        ...globals.node,
+      },
+    },
+  },
+  {
     // Pi extension entry points; run as ES modules under Node/Pi.
     files: ['arkai/pi_*.js'],
     languageOptions: {

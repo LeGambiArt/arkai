@@ -7,12 +7,17 @@
   "scripts": {
     "format": "prettier --check \"**/*.js\"",
     "format:fix": "prettier --write \"**/*.js\"",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "test:behavior": "cucumber-js \"features/gui_js.feature\" --import \"features/steps/js_support/**/*.js\" --import \"features/steps/gui_js_steps.js\" --format progress"
   },
   "devDependencies": {
+    "@cucumber/cucumber": "12.9.0",
     "@eslint/js": "10.0.1",
+    "dompurify": "3.2.4",
     "eslint": "10.17.0",
     "globals": "17.15.1",
+    "jsdom": "26.1.0",
+    "markdown-it": "14.1.0",
     "prettier": "3.10.3"
   },
   "engines": {

@@ -1,0 +1,67 @@
+@gui_js
+Feature: Arkai GUI behavior (JavaScript)
+  The browser GUI validates configuration before saving, renders prompt markdown safely,
+  and renames the active workspace through the server.
+
+  Scenario: A valid global configuration is saved
+    Given the GUI page is loaded with a global configuration where inference.port is 9000
+    When I open the Settings dialog
+    And I set the "Port" field in the "Inference" group to "9100"
+    And I save the settings
+    Then the settings dialog is closed
+    And the PUT "/api/global-config" payload has inference.port 9100
+    And a toast shows "Global configuration saved"
+
+  Scenario: An out-of-range port blocks saving before the server is contacted
+    Given the GUI page is loaded with a global configuration where inference.port is 9000
+    When I open the Settings dialog
+    And I set the "Port" field in the "Inference" group to "70000"
+    And I save the settings
+    Then the settings dialog remains open
+    And the field row for "inference.port" shows the error "must be <= 65535"
+    And no PUT request is made to "/api/global-config"
+
+  Scenario: A conflicting global configuration save is refused with a banner
+    Given the GUI page is loaded with a global configuration where inference.port is 9000
+    And the next PUT "/api/global-config" responds with status 409
+    When I open the Settings dialog
+    And I set the "Port" field in the "Inference" group to "9100"
+    And I save the settings
+    Then the settings dialog remains open
+    And the settings banner contains "The file changed on disk since you opened this dialog"
+    And the Save button is enabled again
+
+  Scenario: Raw HTML in answer markdown is escaped
+    Given the GUI page is loaded with a global configuration where inference.port is 9000
+    When the GUI renders markdown:
+      """
+      <img src=x onerror=alert(1)>
+      """
+    Then the markdown output does not contain an "img" element
+    And the markdown output contains "&lt;img"
+
+  Scenario: A javascript link in answer markdown is neutralized
+    Given the GUI page is loaded with a global configuration where inference.port is 9000
+    When the GUI renders markdown:
+      """
+      [click](javascript:alert(1))
+      """
+    Then the markdown output contains no link with an href starting with "javascript:"
+
+  Scenario: External links in answer markdown open in a new tab without leaking the opener
+    Given the GUI page is loaded with a global configuration where inference.port is 9000
+    When the GUI renders markdown:
+      """
+      [click](https://example.com)
+      """
+    Then the markdown link has href "https://example.com"
+    And the markdown link has target "_blank"
+    And the markdown link rel contains "noopener" and "noreferrer"
+
+  Scenario: Renaming the workspace updates the top bar
+    Given the GUI page is loaded with workspace "Workspace" and token "tok-default"
+    When I open the rename workspace dialog
+    And I enter "Research" in the workspace name field
+    And I submit the workspace rename
+    Then a PUT request is made to "/api/workspaces" with token "tok-default" and name "Research"
+    And the workspace button shows "Research"
