@@ -55,6 +55,54 @@ Given('the GUI page is loaded with a global configuration where inference.port i
   await this.load();
 });
 
+Given('the GUI page is loaded with one running session', async function () {
+  await this.load({
+    sessions: [
+      {
+        id: 'session-1',
+        kind: 'agent',
+        status: 'running',
+        workspace: 'tok-default',
+        project: '/home/me/project',
+        agent: 'opencode',
+      },
+    ],
+  });
+});
+
+Given('the GUI page is loaded with no sessions', async function () {
+  await this.load({ sessions: [] });
+});
+
+When('I press Ctrl+Alt+T', async function () {
+  this.window.dispatchEvent(
+    new this.window.KeyboardEvent('keydown', {
+      key: 't',
+      ctrlKey: true,
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
+  await flushAsync(10);
+});
+
+When('I press Ctrl+Alt+T with the Settings dialog open', async function () {
+  this.document.getElementById('settings-btn').click();
+  await flushAsync(10);
+  assert.equal(this.document.getElementById('settings-dialog').open, true, 'settings dialog is open');
+  this.window.dispatchEvent(
+    new this.window.KeyboardEvent('keydown', {
+      key: 't',
+      ctrlKey: true,
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
+  await flushAsync(10);
+});
+
 Given('the GUI page is loaded with workspace {string} and token {string}', async function (name, token) {
   await this.load({ workspaceName: name, workspaceToken: token });
   assert.equal(
@@ -204,6 +252,23 @@ Then('a PUT request is made to {string} with token {string} and name {string}', 
   const last = this.lastRequest('PUT', path);
   assert.ok(last, `a PUT request was made to ${path}`);
   assert.deepEqual({ token: last.body?.token, name: last.body?.name }, { token, name });
+});
+
+Then('a terminal pane opens in the session tile', function () {
+  const pane = this.document.querySelector('.pane-terminal');
+  assert.ok(pane, 'a terminal pane exists');
+  assert.ok(pane.querySelector('.pane-title')?.textContent.includes('Terminal'), 'terminal pane is labelled');
+});
+
+Then('no POST request is made to {string}', function (path) {
+  assert.equal(this.requests('POST', path).length, 0);
+});
+
+Then('a POST request is made to {string} with kind {string} and parent {string}', function (path, kind, parent) {
+  const last = this.lastRequest('POST', path);
+  assert.ok(last, `a POST request was made to ${path}`);
+  assert.equal(last.body?.kind, kind);
+  assert.equal(last.body?.parent, parent);
 });
 
 Then('the workspace button shows {string}', function (name) {

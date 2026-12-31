@@ -65,3 +65,19 @@ Feature: Arkai GUI behavior (JavaScript)
     And I submit the workspace rename
     Then a PUT request is made to "/api/workspaces" with token "tok-default" and name "Research"
     And the workspace button shows "Research"
+
+  Scenario: Ctrl+Alt+T opens a terminal in the active session tile
+    Given the GUI page is loaded with one running session
+    When I press Ctrl+Alt+T
+    Then a terminal pane opens in the session tile
+    And a POST request is made to "/api/sessions" with kind "terminal" and parent "session-1"
+
+  Scenario: Ctrl+Alt+T with no active session does nothing
+    Given the GUI page is loaded with no sessions
+    When I press Ctrl+Alt+T
+    Then no POST request is made to "/api/sessions"
+
+  Scenario: Ctrl+Alt+T with a modal open does not open a terminal
+    Given the GUI page is loaded with one running session
+    When I press Ctrl+Alt+T with the Settings dialog open
+    Then no POST request is made to "/api/sessions"

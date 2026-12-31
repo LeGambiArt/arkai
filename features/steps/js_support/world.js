@@ -49,6 +49,8 @@ export class GuiWorld extends World {
     this.httpRequests = [];
     this.nextGlobalConfigPutResponse = null;
     this.currentWorkspace = { name: 'Workspace', token: 'tok-default' };
+    this.sessionFixtures = [];
+    this.terminalSeq = 0;
     this.globalConfig = defaultGlobalConfig(9000);
     this.dom = null;
     this.window = null;
@@ -56,8 +58,10 @@ export class GuiWorld extends World {
     this.markdownElement = null;
   }
 
-  async load({ workspaceName = 'Workspace', workspaceToken = 'tok-default', globalConfig } = {}) {
+  async load({ workspaceName = 'Workspace', workspaceToken = 'tok-default', globalConfig, sessions } = {}) {
     this.currentWorkspace = { name: workspaceName, token: workspaceToken };
+    this.sessionFixtures = sessions ?? [];
+    this.terminalSeq = 0;
     this.globalConfig = globalConfig ?? defaultGlobalConfig(9000);
     this.httpRequests = [];
     this.nextGlobalConfigPutResponse = null;
@@ -187,7 +191,24 @@ export class GuiWorld extends World {
       this.currentWorkspace = { ...this.currentWorkspace, ...workspace };
       return Promise.resolve(jsonResponse(200, { workspace }));
     }
-    if (path === '/api/sessions' && method === 'GET') return Promise.resolve(jsonResponse(200, { sessions: [] }));
+    if (path === '/api/sessions' && method === 'GET') {
+      return Promise.resolve(jsonResponse(200, { sessions: this.sessionFixtures }));
+    }
+    if (path === '/api/sessions' && method === 'POST') {
+      if (body?.kind === 'terminal') {
+        const id = `terminal-${++this.terminalSeq}`;
+        return Promise.resolve(
+          jsonResponse(200, {
+            id,
+            kind: 'terminal',
+            parent_id: body.parent,
+            status: 'running',
+            workspace: this.currentWorkspace.token,
+          }),
+        );
+      }
+      return Promise.resolve(jsonResponse(400, { error: 'unsupported session payload' }));
+    }
     if (path === '/api/prompts' && method === 'GET') return Promise.resolve(jsonResponse(200, { runs: [] }));
     if (path === '/api/global-config' && method === 'GET') return Promise.resolve(jsonResponse(200, this.globalConfig));
     if (path === '/api/global-config' && method === 'PUT') {

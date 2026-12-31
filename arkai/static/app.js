@@ -405,6 +405,17 @@ function isNavCombo(e) {
     !e.metaKey
   );
 }
+// Ctrl+Alt+T opens a terminal pane in the active tile (same as the tile's
+// terminal button). Matched on the produced character like the other combos;
+// AltGraph is rejected so AltGr+T (where AltGr is delivered as Ctrl+Alt) keeps
+// its typing meaning.
+function isTerminalCombo(e) {
+  if (e.key !== 't' && e.key !== '†') return false; // '†' is macOS Option+T
+  if (!e.ctrlKey || !e.altKey) return false;
+  if (e.shiftKey || e.metaKey) return false;
+  if (typeof e.getModifierState === 'function' && e.getModifierState('AltGraph')) return false;
+  return true;
+}
 // Ctrl+Alt+] / Ctrl+Alt+[ cycle panes inside a split tile (pane order, wrapping).
 // Same namespace as the tile navigation combo; browsers and GNOME leave these alone.
 // Matched on the character the active keymap produces, not the physical key:
@@ -727,11 +738,19 @@ window.addEventListener('keydown', (e) => {
     endDrag(false);
     return;
   }
-  if (!isNavCombo(e) && !isPaneCycleCombo(e)) return; // Ctrl+Alt only
+  const isTerminal = isTerminalCombo(e);
+  if (!isNavCombo(e) && !isPaneCycleCombo(e) && !isTerminal) return; // Ctrl+Alt only
   if (drag) return; // never navigate mid-drag
-  if ((dialog && dialog.open) || (settingsDialog && settingsDialog.open)) return; // modal open: let native control handle it
+  if (document.querySelector('dialog[open]')) return; // modal open: let it keep the keyboard
   e.preventDefault(); // swallow combo so nothing else sees it
   e.stopPropagation();
+  if (isTerminal) {
+    // No-op with nothing focused or a running session missing (the button
+    // behaves the same way).
+    const target = activeId ? sessions.get(activeId) : null;
+    if (target) openTerminalPane(target);
+    return;
+  }
   if (isPaneCycleCombo(e)) {
     const direction = paneCycleDirection(e);
     // The active pane lives inside the active tile; no-op with nothing focused.
@@ -2060,7 +2079,8 @@ function wirePane(entry, pane, { onExit } = {}) {
   // would emit a bare CR (submit). preventDefault() on the keydown suppresses
   // the keypress that xterm would otherwise turn into a CR; we write the xterm
   // modifyOtherKeys sequence to the PTY ourselves instead (pi-tui and
-  // opencode/opentui both match it; see isShiftEnter).
+  // opencode/opentui both match it; see isShiftEnter). Ctrl+Alt+T is declined
+  // so the window-level handler can open a terminal pane.
   term.attachCustomKeyEventHandler((e) => {
     if (isShiftEnter(e)) {
       e.preventDefault();
@@ -2068,7 +2088,7 @@ function wirePane(entry, pane, { onExit } = {}) {
       if (pane.status === 'running') postSessionInput(pane.sessionId, SHIFT_ENTER_SEQUENCE);
       return false;
     }
-    return !(e.type === 'keydown' && (isNavCombo(e) || isPaneCycleCombo(e)));
+    return !(e.type === 'keydown' && (isNavCombo(e) || isPaneCycleCombo(e) || isTerminalCombo(e)));
   });
   let cols = null,
     rows = null;
