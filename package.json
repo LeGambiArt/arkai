@@ -1,0 +1,21 @@
+{
+  "name": "arkai-js",
+  "private": true,
+  "version": "0.0.0",
+  "description": "JavaScript tooling for Arkai's frontend assets (formatting and linting only; not published)",
+  "type": "module",
+  "scripts": {
+    "format": "prettier --check \"**/*.js\"",
+    "format:fix": "prettier --write \"**/*.js\"",
+    "lint": "eslint ."
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "eslint": "10.17.0",
+    "globals": "17.15.1",
+    "prettier": "3.10.3"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

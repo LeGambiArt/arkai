@@ -40,7 +40,6 @@ const sessions = new Map(); // id -> {tile, term, fitAddon, eventSource, status,
 const dockState = new Map(); // sessionId -> 'left' | 'right' | 'top' | 'bottom'; insertion order = dock order per edge
 let activeId = null;
 const PANE_GAP = 4;
-const TERMINAL_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 9l3 3-3 3"/><line x1="12" y1="15" x2="16" y2="15"/></svg>';
 const CLOSE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
 /* ---------- workspace (URL-scoped by token; server registry is authoritative) ---------- */
 const workspaceFromUrl = params.get('workspace') || '';
@@ -73,10 +72,7 @@ let currentWorkspaceName = 'Workspace';
 function renderWorkspace() {
   workspaceNameEl.textContent = currentWorkspaceName;
   workspaceNameEl.title = `Workspace: ${currentWorkspaceName} — click to rename`;
-  workspaceNameEl.setAttribute(
-    'aria-label',
-    `Workspace: ${currentWorkspaceName}. Activate to rename workspace.`,
-  );
+  workspaceNameEl.setAttribute('aria-label', `Workspace: ${currentWorkspaceName}. Activate to rename workspace.`);
   document.title = `Arkai - ${currentWorkspaceName}`;
 }
 function workspaceUrl(workspaceToken) {
@@ -95,8 +91,14 @@ workspaceCancelBtn.addEventListener('click', () => workspaceDialog.close());
 workspaceForm.addEventListener('submit', async (ev) => {
   ev.preventDefault();
   const requested = sanitizeWorkspace(workspaceInput.value);
-  if (!requested) { workspaceInput.focus(); return; }
-  if (requested === currentWorkspaceName) { workspaceDialog.close(); return; }
+  if (!requested) {
+    workspaceInput.focus();
+    return;
+  }
+  if (requested === currentWorkspaceName) {
+    workspaceDialog.close();
+    return;
+  }
   try {
     const { res, body } = await fetchJSON('/api/workspaces', {
       method: 'PUT',
@@ -105,7 +107,9 @@ workspaceForm.addEventListener('submit', async (ev) => {
     });
     if (!res.ok) {
       showToast((body && body.error) || 'Could not rename workspace', { type: 'error' });
-      if (res.status === 404) { location.reload(); }
+      if (res.status === 404) {
+        location.reload();
+      }
       return;
     }
     currentWorkspaceName = (body && body.workspace && body.workspace.name) || requested;
@@ -124,7 +128,10 @@ workspaceNewCancelBtn.addEventListener('click', () => workspaceNewDialog.close()
 workspaceNewForm.addEventListener('submit', async (ev) => {
   ev.preventDefault();
   const requested = sanitizeWorkspace(workspaceNewInput.value);
-  if (!requested) { workspaceNewInput.focus(); return; }
+  if (!requested) {
+    workspaceNewInput.focus();
+    return;
+  }
   try {
     const { res, body } = await fetchJSON('/api/workspaces', {
       method: 'POST',
@@ -136,7 +143,10 @@ workspaceNewForm.addEventListener('submit', async (ev) => {
       return;
     }
     const created = body && body.workspace;
-    if (!created || typeof created.token !== 'string') { showToast('Invalid response from the server', { type: 'error' }); return; }
+    if (!created || typeof created.token !== 'string') {
+      showToast('Invalid response from the server', { type: 'error' });
+      return;
+    }
     workspaceNewDialog.close();
     // noopener makes window.open return null even on success; the handle is not usable.
     window.open(workspaceUrl(created.token), '_blank', 'noopener');
@@ -180,7 +190,10 @@ async function bootstrapWorkspace() {
       showToast(`Could not open workspace: ${err}`, { type: 'error' });
     }
   }
-  if (entry) { currentWorkspaceToken = entry.token; currentWorkspaceName = entry.name; }
+  if (entry) {
+    currentWorkspaceToken = entry.token;
+    currentWorkspaceName = entry.name;
+  }
   if (workspaceFromUrl && workspaceFromUrl !== currentWorkspaceToken) {
     const url = new URL(location.pathname, location.origin);
     url.searchParams.set('workspace', currentWorkspaceToken);
@@ -196,10 +209,20 @@ const XTERM_THEMES = {
   // dark replicates xterm.js 5.5.0 built-in defaults exactly (background
   // #000000, foreground #ffffff, cursor #ffffff, cursorAccent #000000,
   // selectionBackground rgba(255,255,255,0.3)) so tiles look unchanged.
-  dark: { background: '#000000', foreground: '#ffffff', cursor: '#ffffff',
-          cursorAccent: '#000000', selectionBackground: 'rgba(255, 255, 255, 0.3)' },
-  light: { background: '#ffffff', foreground: '#1f2328', cursor: '#1f2328',
-           cursorAccent: '#ffffff', selectionBackground: 'rgba(31, 35, 40, 0.18)' },
+  dark: {
+    background: '#000000',
+    foreground: '#ffffff',
+    cursor: '#ffffff',
+    cursorAccent: '#000000',
+    selectionBackground: 'rgba(255, 255, 255, 0.3)',
+  },
+  light: {
+    background: '#ffffff',
+    foreground: '#1f2328',
+    cursor: '#1f2328',
+    cursorAccent: '#ffffff',
+    selectionBackground: 'rgba(31, 35, 40, 0.18)',
+  },
 };
 const colorSchemeQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
 
@@ -207,27 +230,43 @@ function getThemeMode() {
   try {
     const m = localStorage.getItem(THEME_KEY);
     if (m === 'light' || m === 'auto' || m === 'dark') return m;
-  } catch (e) { /* storage blocked: keep session-only mode */ }
+  } catch (_) {
+    /* storage blocked: keep session-only mode */
+  }
   return 'dark';
 }
 function resolveTheme(mode) {
-  if (mode === 'auto') return (colorSchemeQuery && colorSchemeQuery.matches) ? 'light' : 'dark';
+  if (mode === 'auto') return colorSchemeQuery && colorSchemeQuery.matches ? 'light' : 'dark';
   return mode;
 }
 function applyTheme(mode) {
   const resolved = resolveTheme(mode);
   document.documentElement.dataset.theme = resolved;
   document.documentElement.dataset.themeMode = mode;
-  const dark = document.getElementById('hljs-dark'), light = document.getElementById('hljs-light');
-  if (dark && light) { dark.disabled = (resolved === 'light'); light.disabled = (resolved !== 'light'); }
+  const dark = document.getElementById('hljs-dark'),
+    light = document.getElementById('hljs-light');
+  if (dark && light) {
+    dark.disabled = resolved === 'light';
+    light.disabled = resolved !== 'light';
+  }
   const termTheme = XTERM_THEMES[resolved];
   for (const [, entry] of sessions) {
     if (!entry) continue;
     for (const pane of entry.panes || []) {
-      if (pane.term) { try { pane.term.options.theme = termTheme; } catch (e) { /* disposed */ } }
+      if (pane.term) {
+        try {
+          pane.term.options.theme = termTheme;
+        } catch (_) {
+          /* disposed */
+        }
+      }
     }
   }
-  try { if (promptTerm) promptTerm.options.theme = termTheme; } catch (e) { /* not declared yet (load) or disposed */ }
+  try {
+    if (promptTerm) promptTerm.options.theme = termTheme;
+  } catch (_) {
+    /* not declared yet (load) or disposed */
+  }
   const btn = document.getElementById('theme-btn');
   if (btn) {
     const label = mode === 'auto' ? `auto (${resolved})` : mode;
@@ -237,18 +276,26 @@ function applyTheme(mode) {
 }
 function cycleTheme() {
   const next = THEME_ORDER[(THEME_ORDER.indexOf(getThemeMode()) + 1) % THEME_ORDER.length];
-  try { localStorage.setItem(THEME_KEY, next); } catch (e) { /* keep in-memory */ }
+  try {
+    localStorage.setItem(THEME_KEY, next);
+  } catch (_) {
+    /* keep in-memory */
+  }
   applyTheme(next);
 }
 if (colorSchemeQuery) {
-  colorSchemeQuery.addEventListener('change', () => { if (getThemeMode() === 'auto') applyTheme('auto'); });
+  colorSchemeQuery.addEventListener('change', () => {
+    if (getThemeMode() === 'auto') applyTheme('auto');
+  });
 }
 document.getElementById('theme-btn').addEventListener('click', cycleTheme);
 applyTheme(getThemeMode());
 /* ---------- full screen toggle ---------- */
 const fullscreenBtn = document.getElementById('fullscreen-btn');
-const fullscreenSupported = !!(document.documentElement.requestFullscreen);
-function isFullscreen() { return !!document.fullscreenElement; }
+const fullscreenSupported = !!document.documentElement.requestFullscreen;
+function isFullscreen() {
+  return !!document.fullscreenElement;
+}
 // While fullscreen and a session terminal pane has keyboard focus, ask
 // Chromium to lock Escape to the page (Keyboard Lock API) so the terminal
 // receives it (vi, etc.) instead of the browser consuming it to leave
@@ -268,21 +315,23 @@ function terminalPaneFocused() {
 // fullscreen toggle converges to the correct final state instead of
 // interleaving lock()/unlock() calls.
 function syncEscapeLock() {
-  escapeLockQueue = escapeLockQueue.then(async () => {
-    const shouldLock = !!document.fullscreenElement && escapeLockSupported && terminalPaneFocused();
-    try {
-      if (shouldLock === escapeLockActive) return;
-      if (shouldLock) {
-        await navigator.keyboard.lock(['Escape']);
-        escapeLockActive = true;
-      } else {
-        await navigator.keyboard.unlock();
-        escapeLockActive = false;
+  escapeLockQueue = escapeLockQueue
+    .then(async () => {
+      const shouldLock = !!document.fullscreenElement && escapeLockSupported && terminalPaneFocused();
+      try {
+        if (shouldLock === escapeLockActive) return;
+        if (shouldLock) {
+          await navigator.keyboard.lock(['Escape']);
+          escapeLockActive = true;
+        } else {
+          await navigator.keyboard.unlock();
+          escapeLockActive = false;
+        }
+      } catch (_) {
+        escapeLockActive = false; // lock unavailable/denied: default browser behavior stands
       }
-    } catch (_) {
-      escapeLockActive = false; // lock unavailable/denied: default browser behavior stands
-    }
-  }).catch(() => {});
+    })
+    .catch(() => {});
 }
 function updateFullscreenBtn() {
   const active = isFullscreen();
@@ -312,10 +361,17 @@ if (fullscreenBtn) {
     fullscreenBtn.addEventListener('click', toggleFullscreen);
   }
 }
-document.addEventListener('fullscreenchange', () => { updateFullscreenBtn(); syncEscapeLock(); });
-document.addEventListener('focusin', () => { syncEscapeLock(); });
+document.addEventListener('fullscreenchange', () => {
+  updateFullscreenBtn();
+  syncEscapeLock();
+});
+document.addEventListener('focusin', () => {
+  syncEscapeLock();
+});
 updateFullscreenBtn();
-document.addEventListener('focusout', () => { syncEscapeLock(); });
+document.addEventListener('focusout', () => {
+  syncEscapeLock();
+});
 
 function setActive(id) {
   if (activeId === id) return;
@@ -327,11 +383,13 @@ function setActive(id) {
 // the first live pane if the active one was closed.
 function focusActivePane(entry) {
   if (!entry) return;
-  const pane = entry.activePane && entry.panes.includes(entry.activePane)
-    ? entry.activePane
-    : entry.panes[0];
+  const pane = entry.activePane && entry.panes.includes(entry.activePane) ? entry.activePane : entry.panes[0];
   if (pane && pane.term) {
-    try { pane.term.focus(); } catch (_) { /* disposed */ }
+    try {
+      pane.term.focus();
+    } catch (_) {
+      /* disposed */
+    }
   }
   syncEscapeLock();
 }
@@ -339,8 +397,13 @@ function focusActivePane(entry) {
 // Ctrl+Alt+Arrow is ours by definition (macOS swallows plain Ctrl+Arrow; GNOME
 // swallows Ctrl+Alt, see docs). Shift/Meta variants stay with xterm.
 function isNavCombo(e) {
-  return ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)
-    && e.ctrlKey && e.altKey && !e.shiftKey && !e.metaKey;
+  return (
+    ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key) &&
+    e.ctrlKey &&
+    e.altKey &&
+    !e.shiftKey &&
+    !e.metaKey
+  );
 }
 // Ctrl+Alt+] / Ctrl+Alt+[ cycle panes inside a split tile (pane order, wrapping).
 // Same namespace as the tile navigation combo; browsers and GNOME leave these alone.
@@ -349,8 +412,8 @@ function isNavCombo(e) {
 // Ctrl+Alt; on Windows browsers cannot tell them apart, so text produced via an
 // AltGr mapping wins (typing, not cycling). macOS has no AltGr; Option+[/] yield
 // typographic quotes, and only those glyphs are accepted there.
-const PANE_CYCLE_FORWARD = new Set([']', '”', '’']);   // ']' + macOS Option-translated glyphs
-const PANE_CYCLE_BACKWARD = new Set(['[', '“', '‘']);  // '[' + macOS Option-translated glyphs
+const PANE_CYCLE_FORWARD = new Set([']', '”', '’']); // ']' + macOS Option-translated glyphs
+const PANE_CYCLE_BACKWARD = new Set(['[', '“', '‘']); // '[' + macOS Option-translated glyphs
 function paneCycleDirection(e) {
   const fwd = PANE_CYCLE_FORWARD.has(e.key);
   const back = PANE_CYCLE_BACKWARD.has(e.key);
@@ -368,8 +431,14 @@ function isPaneCycleCombo(e) {
 // support, so it maps keyCode 13 to CR and drops Shift: the TUI sees a submit
 // instead of a newline. Post the modifyOtherKeys sequence straight to the PTY.
 function isShiftEnter(e) {
-  return (e.type === 'keydown' || e.type === 'keypress')
-    && e.key === 'Enter' && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey;
+  return (
+    (e.type === 'keydown' || e.type === 'keypress') &&
+    e.key === 'Enter' &&
+    e.shiftKey &&
+    !e.ctrlKey &&
+    !e.altKey &&
+    !e.metaKey
+  );
 }
 const SHIFT_ENTER_SEQUENCE = '\x1b[27;2;13~'; // CSI 27;2;13~ = modifyOtherKeys Shift+Enter
 
@@ -410,31 +479,43 @@ function liftMouseFocusSuppression() {
 function mouseFocusSuppressed() {
   return performance.now() < mouseFocusSuppressedUntil;
 }
-window.addEventListener('pointermove', (e) => {
-  const pos = { x: e.clientX, y: e.clientY };
-  const now = performance.now();
-  if (now < mouseFocusSuppressedUntil) {
-    pruneWarpEchoes(now);
-    if (warpEchoTargets.some((t) => Math.hypot(pos.x - t.x, pos.y - t.y) <= WARP_ECHO_TOLERANCE_PX)) {
-      lastPointerPos = pos; // programmatic warp echo; keep focus on the keyboard-selected tile
-      return;
+window.addEventListener(
+  'pointermove',
+  (e) => {
+    const pos = { x: e.clientX, y: e.clientY };
+    const now = performance.now();
+    if (now < mouseFocusSuppressedUntil) {
+      pruneWarpEchoes(now);
+      if (warpEchoTargets.some((t) => Math.hypot(pos.x - t.x, pos.y - t.y) <= WARP_ECHO_TOLERANCE_PX)) {
+        lastPointerPos = pos; // programmatic warp echo; keep focus on the keyboard-selected tile
+        return;
+      }
+      // Movement away from every pending warp target (or any movement when no
+      // warp was scheduled) means the user is back in mouse control.
+      liftMouseFocusSuppression();
     }
-    // Movement away from every pending warp target (or any movement when no
-    // warp was scheduled) means the user is back in mouse control.
-    liftMouseFocusSuppression();
-  }
-  lastPointerPos = pos;
-}, true);
-window.addEventListener('scroll', () => { lastPointerPos = null; }, true);
-window.addEventListener('resize', () => { lastPointerPos = null; });
+    lastPointerPos = pos;
+  },
+  true,
+);
+window.addEventListener(
+  'scroll',
+  () => {
+    lastPointerPos = null;
+  },
+  true,
+);
+window.addEventListener('resize', () => {
+  lastPointerPos = null;
+});
 
 // Directional tile navigation: direction from top-left corners (per spec), nearest by
 // primary-axis distance with secondary-axis penalty; pointer warps to the new tile's center.
 const ARROW_DIRS = {
   ArrowRight: { sign: 'x', primary: 1, secondary: 'y' },
-  ArrowLeft:  { sign: 'x', primary: -1, secondary: 'y' },
-  ArrowDown:  { sign: 'y', primary: 1, secondary: 'x' },
-  ArrowUp:    { sign: 'y', primary: -1, secondary: 'x' },
+  ArrowLeft: { sign: 'x', primary: -1, secondary: 'y' },
+  ArrowDown: { sign: 'y', primary: 1, secondary: 'x' },
+  ArrowUp: { sign: 'y', primary: -1, secondary: 'x' },
 };
 function navigateToTile(key) {
   const cur = activeId ? sessions.get(activeId) : null;
@@ -442,7 +523,8 @@ function navigateToTile(key) {
   if (!cur || tiles.length < 2) return;
   const curRect = cur.tile.getBoundingClientRect();
   const d = ARROW_DIRS[key];
-  let best = null, bestScore = Infinity;
+  let best = null,
+    bestScore = Infinity;
   for (const tile of tiles) {
     if (tile === cur.tile) continue;
     const r = tile.getBoundingClientRect();
@@ -450,7 +532,10 @@ function navigateToTile(key) {
     if (d.primary > 0 ? primary <= 1 : primary >= -1) continue; // must lie strictly in that direction
     const secondary = d.sign === 'x' ? r.top - curRect.top : r.left - curRect.left;
     const score = Math.abs(primary) + 2 * Math.abs(secondary);
-    if (score < bestScore) { bestScore = score; best = tile; } // strict < keeps DOM order on ties
+    if (score < bestScore) {
+      bestScore = score;
+      best = tile;
+    } // strict < keeps DOM order on ties
   }
   if (!best) return; // grid edge: no-op (key already swallowed by preventDefault)
   const id = best.dataset.sessionId;
@@ -471,12 +556,14 @@ function navigateToTile(key) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ dx, dy, scale: window.devicePixelRatio || 1 }),
-  }).then((res) => {
-    // Only the echo case: still suppressed means no user pointermove happened
-    // since the navigation. Align the tracked position with the OS pointer; if
-    // the user already moved, suppression lifted and their position wins.
-    if (res.ok && mouseFocusSuppressed()) lastPointerPos = center;
-  }).catch(() => console.warn('mouse warp failed: pointer left in place'));
+  })
+    .then((res) => {
+      // Only the echo case: still suppressed means no user pointermove happened
+      // since the navigation. Align the tracked position with the OS pointer; if
+      // the user already moved, suppression lifted and their position wins.
+      if (res.ok && mouseFocusSuppressed()) lastPointerPos = center;
+    })
+    .catch(() => console.warn('mouse warp failed: pointer left in place'));
 }
 
 // Capture-phase delegation on the grid: runs before any target handler can
@@ -486,10 +573,14 @@ function tileIdFromEvent(e) {
   return t ? t.dataset.sessionId : null;
 }
 ['pointerdown', 'mousedown', 'focusin'].forEach((type) => {
-  tilesEl.addEventListener(type, (e) => {
-    const id = tileIdFromEvent(e);
-    if (id) setActive(id);
-  }, true);
+  tilesEl.addEventListener(
+    type,
+    (e) => {
+      const id = tileIdFromEvent(e);
+      if (id) setActive(id);
+    },
+    true,
+  );
 });
 
 // Focus follows mouse: pointer entering a tile makes it active and focuses its terminal.
@@ -529,9 +620,13 @@ function ensureDragElements() {
 function edgeCandidate(px, py) {
   const r = tilesEl.getBoundingClientRect();
   const dists = { left: px - r.left, right: r.right - px, top: py - r.top, bottom: r.bottom - py };
-  let best = null, bestDist = Infinity;
+  let best = null,
+    bestDist = Infinity;
   for (const edge of ['left', 'right', 'top', 'bottom']) {
-    if (dists[edge] < bestDist) { bestDist = dists[edge]; best = edge; }
+    if (dists[edge] < bestDist) {
+      bestDist = dists[edge];
+      best = edge;
+    }
   }
   return bestDist <= EDGE_ZONE ? best : null;
 }
@@ -575,13 +670,22 @@ tilesEl.addEventListener('pointerdown', (e) => {
   if (e.target.closest('button')) return; // close button etc. stay clickable
   const tile = bar.closest('.tile');
   if (!tile) return;
-  drag = { id: tile.dataset.sessionId, tile, pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, active: false, candidate: null };
+  drag = {
+    id: tile.dataset.sessionId,
+    tile,
+    pointerId: e.pointerId,
+    startX: e.clientX,
+    startY: e.clientY,
+    active: false,
+    candidate: null,
+  };
 });
 
 window.addEventListener('pointermove', (e) => {
   if (!drag || e.pointerId !== drag.pointerId) return;
   if (!drag.active) {
-    const dx = e.clientX - drag.startX, dy = e.clientY - drag.startY;
+    const dx = e.clientX - drag.startX,
+      dy = e.clientY - drag.startY;
     if (Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
     drag.active = true;
     document.body.classList.add('is-dragging');
@@ -619,11 +723,14 @@ window.addEventListener('pointercancel', (e) => {
 });
 
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && drag) { endDrag(false); return; }
-  if (!isNavCombo(e) && !isPaneCycleCombo(e)) return;       // Ctrl+Alt only
-  if (drag) return;                 // never navigate mid-drag
+  if (e.key === 'Escape' && drag) {
+    endDrag(false);
+    return;
+  }
+  if (!isNavCombo(e) && !isPaneCycleCombo(e)) return; // Ctrl+Alt only
+  if (drag) return; // never navigate mid-drag
   if ((dialog && dialog.open) || (settingsDialog && settingsDialog.open)) return; // modal open: let native control handle it
-  e.preventDefault();               // swallow combo so nothing else sees it
+  e.preventDefault(); // swallow combo so nothing else sees it
   e.stopPropagation();
   if (isPaneCycleCombo(e)) {
     const direction = paneCycleDirection(e);
@@ -638,7 +745,11 @@ window.addEventListener('keydown', (e) => {
 async function fetchJSON(path, options) {
   const res = await fetch(path, options);
   let body = null;
-  try { body = await res.json(); } catch (_) { /* no body */ }
+  try {
+    body = await res.json();
+  } catch (_) {
+    /* no body */
+  }
   return { res, body };
 }
 
@@ -669,10 +780,14 @@ function bspRect(tiles, rect, assign) {
   let rects = [{ x: rect.x, y: rect.y, w: rect.w, h: rect.h }];
   while (rects.length < n) {
     // pick largest-area rect to split
-    let idx = 0, best = -1;
+    let idx = 0,
+      best = -1;
     for (let i = 0; i < rects.length; i++) {
       const a = rects[i].w * rects[i].h;
-      if (a > best) { best = a; idx = i; }
+      if (a > best) {
+        best = a;
+        idx = i;
+      }
     }
     const r = rects[idx];
     let first, second;
@@ -708,7 +823,11 @@ function computeAssignments(tiles, docks) {
     w: Math.max(0, tilesEl.clientWidth - 2 * GAP),
     h: Math.max(0, tilesEl.clientHeight - 2 * GAP),
   };
-  const left = [], right = [], top = [], bottom = [], undocked = [];
+  const left = [],
+    right = [],
+    top = [],
+    bottom = [],
+    undocked = [];
   for (const tile of tiles) {
     const edge = docks.get(tile.dataset.sessionId);
     if (edge === 'left') left.push(tile);
@@ -717,7 +836,8 @@ function computeAssignments(tiles, docks) {
     else if (edge === 'bottom') bottom.push(tile);
     else undocked.push(tile);
   }
-  const rows = (top.length ? 1 : 0) + (bottom.length ? 1 : 0) + ((undocked.length || left.length || right.length) ? 1 : 0);
+  const rows =
+    (top.length ? 1 : 0) + (bottom.length ? 1 : 0) + (undocked.length || left.length || right.length ? 1 : 0);
   const rowH = rows ? u.h / rows : 0;
   const topH = top.length ? rowH : 0;
   const bottomH = bottom.length ? rowH : 0;
@@ -793,7 +913,8 @@ let configSeq = 0;
 
 const VOLUME_PATH_RE = /^(\/|~\/)[^:\x00-\x1f]*$/;
 
-const TRASH_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>';
+const TRASH_ICON =
+  '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>';
 
 function makeTrashButton(label) {
   const button = document.createElement('button');
@@ -830,7 +951,10 @@ function setupVolumeList({ list, error, addButton, menu }) {
     for (const row of rows()) {
       const path = row.querySelector('.volume-path').value.trim();
       if (!path) continue;
-      if (!VOLUME_PATH_RE.test(path)) { problems.push(`invalid path: ${path}`); continue; }
+      if (!VOLUME_PATH_RE.test(path)) {
+        problems.push(`invalid path: ${path}`);
+        continue;
+      }
       const flag = row.querySelector('.volume-readonly').checked ? 'ro' : '';
       if (seen.has(path) && seen.get(path) !== flag) {
         problems.push(`conflicting read-only flags for ${path}`);
@@ -860,7 +984,10 @@ function setupVolumeList({ list, error, addButton, menu }) {
     ro.className = 'volume-readonly';
     roLabel.append(ro, Object.assign(document.createElement('span'), { textContent: 'read only' }));
     const remove = makeTrashButton('Remove volume');
-    remove.addEventListener('click', () => { row.remove(); refresh(); });
+    remove.addEventListener('click', () => {
+      row.remove();
+      refresh();
+    });
     row.append(input, roLabel, remove);
     list.append(row);
     return input;
@@ -1088,8 +1215,14 @@ nameInput.addEventListener('input', () => {
 form.addEventListener('submit', async (ev) => {
   ev.preventDefault();
   if (!configOk) return;
-  if (!currentWorkspaceToken) { showToast('Workspace is not ready yet; try again in a moment', { type: 'error' }); return; }
-  if (!sessionVolumes.refresh()) { nsVolumeEls.error.scrollIntoView({ block: 'nearest' }); return; }
+  if (!currentWorkspaceToken) {
+    showToast('Workspace is not ready yet; try again in a moment', { type: 'error' });
+    return;
+  }
+  if (!sessionVolumes.refresh()) {
+    nsVolumeEls.error.scrollIntoView({ block: 'nearest' });
+    return;
+  }
   startBtn.disabled = true;
   const project = projectInput.value.trim();
   const agent = agentSelect.value;
@@ -1176,14 +1309,14 @@ function setPromptOutputTab(tab) {
   pdPromptPanel.hidden = answer;
 }
 
-const promptRuns = new Map();   // id -> { id, name, status, button, label }
-const promptTexts = new Map();  // id -> requested prompt (this page session only; server omits it)
+const promptRuns = new Map(); // id -> { id, name, status, button, label }
+const promptTexts = new Map(); // id -> requested prompt (this page session only; server omits it)
 const promptWatchers = new Map(); // id -> EventSource watching for exit (toast feedback)
 let promptRunSeq = 0;
-let promptDialogRunId = null;   // id of the run shown in the output view, if any
-let promptTerm = null;          // xterm shown while a run is in flight
+let promptDialogRunId = null; // id of the run shown in the output view, if any
+let promptTerm = null; // xterm shown while a run is in flight
 let promptFitAddon = null;
-let promptEventSource = null;   // SSE attached to the open output dialog
+let promptEventSource = null; // SSE attached to the open output dialog
 let currentResultText = '';
 
 function promptRunLabel(run) {
@@ -1232,7 +1365,10 @@ function removePromptRunButton(id) {
   promptRuns.delete(id);
   promptTexts.delete(id);
   const watcher = promptWatchers.get(id);
-  if (watcher) { watcher.close(); promptWatchers.delete(id); }
+  if (watcher) {
+    watcher.close();
+    promptWatchers.delete(id);
+  }
 }
 
 function watchPromptRun(entry) {
@@ -1241,16 +1377,25 @@ function watchPromptRun(entry) {
   promptWatchers.set(entry.id, es);
   es.addEventListener('exit', (e) => {
     let code = null;
-    try { code = JSON.parse(e.data).code; } catch (_) { /* ignore */ }
+    try {
+      code = JSON.parse(e.data).code;
+    } catch (_) {
+      /* ignore */
+    }
     es.close();
     promptWatchers.delete(entry.id);
     const status = code === 0 ? 'done' : 'error';
     setPromptRunStatus(entry.id, status);
     // Dismiss already removed the button and toasted; don't double-report.
     if (!promptRuns.has(entry.id)) return;
-    showToast(status === 'done' ? `Prompt '${entry.label}' finished` : `Prompt '${entry.label}' failed`, status === 'done' ? undefined : { type: 'error' });
+    showToast(
+      status === 'done' ? `Prompt '${entry.label}' finished` : `Prompt '${entry.label}' failed`,
+      status === 'done' ? undefined : { type: 'error' },
+    );
   });
-  es.onerror = () => { /* keepalive lapses are non-fatal; exit event drives state */ };
+  es.onerror = () => {
+    /* keepalive lapses are non-fatal; exit event drives state */
+  };
 }
 
 function resetPromptForm() {
@@ -1298,7 +1443,10 @@ function promptConfigError(msg) {
 
 async function fetchPromptConfig() {
   const cwd = pdCwd.value.trim();
-  if (!cwd) { await fetchPromptConfigDefault(); return; }
+  if (!cwd) {
+    await fetchPromptConfigDefault();
+    return;
+  }
   const seq = ++promptConfigSeq;
   promptConfigOk = false;
   pdRunBtn.disabled = true;
@@ -1403,9 +1551,15 @@ pdCancel.addEventListener('click', () => promptDialog.close());
 promptForm.addEventListener('submit', async (ev) => {
   ev.preventDefault();
   const prompt = pdPrompt.value.trim();
-  if (!prompt) { showPromptFormError('Enter a prompt'); return; }
+  if (!prompt) {
+    showPromptFormError('Enter a prompt');
+    return;
+  }
   if (!promptConfigOk) return;
-  if (!promptVolumes.refresh()) { pdVolumeEls.error.scrollIntoView({ block: 'nearest' }); return; }
+  if (!promptVolumes.refresh()) {
+    pdVolumeEls.error.scrollIntoView({ block: 'nearest' });
+    return;
+  }
   pdRunBtn.disabled = true;
   pdFormError.hidden = true;
   pdFormError.textContent = '';
@@ -1451,8 +1605,18 @@ promptForm.addEventListener('submit', async (ev) => {
 });
 
 function disposePromptTerm() {
-  if (promptEventSource) { promptEventSource.close(); promptEventSource = null; }
-  if (promptTerm) { try { promptTerm.dispose(); } catch (_) { /* already gone */ } promptTerm = null; }
+  if (promptEventSource) {
+    promptEventSource.close();
+    promptEventSource = null;
+  }
+  if (promptTerm) {
+    try {
+      promptTerm.dispose();
+    } catch (_) {
+      /* already gone */
+    }
+    promptTerm = null;
+  }
   promptFitAddon = null;
   pdTerm.innerHTML = '';
 }
@@ -1465,7 +1629,8 @@ function renderPromptResult(detail) {
   if (detail.status === 'done') text = detail.answer || '(empty answer)';
   else if (detail.status === 'error') text = detail.error || 'Prompt failed.';
   else if (detail.status === 'closed') {
-    text = (detail.output && `Stopped before finishing. Output so far:\n\n${detail.output}`) || 'Stopped before finishing.';
+    text =
+      (detail.output && `Stopped before finishing. Output so far:\n\n${detail.output}`) || 'Stopped before finishing.';
   } else text = '';
   setMarkdown(pdResult, text);
   pdResult.classList.toggle('plain-text', !md);
@@ -1478,7 +1643,10 @@ function renderPromptResult(detail) {
 
 async function loadPromptResult(id) {
   const { res, body } = await fetchJSON(`/api/prompts/${id}`);
-  if (!res.ok) { showToast((body && body.error) || `run not available (${res.status})`, { type: 'error' }); return; }
+  if (!res.ok) {
+    showToast((body && body.error) || `run not available (${res.status})`, { type: 'error' });
+    return;
+  }
   renderPromptResult(body);
 }
 
@@ -1488,7 +1656,12 @@ async function openPromptOutput(id) {
   promptDialogRunId = id;
   const storedPrompt = promptTexts.get(id);
   const promptAvailable = promptTexts.has(id);
-  setMarkdown(pdPromptText, promptAvailable ? storedPrompt : '*Prompt text is not available for runs restored from before this page was loaded.*');
+  setMarkdown(
+    pdPromptText,
+    promptAvailable
+      ? storedPrompt
+      : '*Prompt text is not available for runs restored from before this page was loaded.*',
+  );
   pdPromptText.classList.toggle('plain-text', !md);
   setPromptOutputTab('answer');
   pdCopy.disabled = true;
@@ -1515,9 +1688,13 @@ async function openPromptOutput(id) {
     showToast(`failed to load run: ${err}`, { type: 'error' });
     return;
   }
-  if (!detail) { promptDialogRunId = null; showToast('failed to load run', { type: 'error' }); return; }
+  if (!detail) {
+    promptDialogRunId = null;
+    showToast('failed to load run', { type: 'error' });
+    return;
+  }
   const entry = promptRuns.get(id);
-  pdRunTitle.textContent = entry ? entry.label : (detail.name || 'Prompt');
+  pdRunTitle.textContent = entry ? entry.label : detail.name || 'Prompt';
   pdRunTitle.title = pdRunTitle.textContent;
   pdRunPill.textContent = detail.status;
   pdRunPill.className = `pill pill-${detail.status}`;
@@ -1529,15 +1706,30 @@ async function openPromptOutput(id) {
   pdCopy.disabled = true;
   promptDialog.showModal();
   // xterm must be created after the dialog is laid out, then fitted.
-  promptTerm = new Terminal({ fontSize: 12, cursorBlink: false, disableStdin: true, theme: XTERM_THEMES[resolveTheme(getThemeMode())] });
+  promptTerm = new Terminal({
+    fontSize: 12,
+    cursorBlink: false,
+    disableStdin: true,
+    theme: XTERM_THEMES[resolveTheme(getThemeMode())],
+  });
   promptFitAddon = new FitAddon.FitAddon();
   promptTerm.loadAddon(promptFitAddon);
   promptTerm.open(pdTerm);
-  requestAnimationFrame(() => { try { promptFitAddon.fit(); } catch (_) { /* not laid out yet */ } });
+  requestAnimationFrame(() => {
+    try {
+      promptFitAddon.fit();
+    } catch (_) {
+      /* not laid out yet */
+    }
+  });
   const es = new EventSource(`/api/prompts/${id}/events`);
   promptEventSource = es;
   es.addEventListener('output', (e) => {
-    try { promptTerm.write(JSON.parse(e.data).data); } catch (_) { /* ignore malformed frame */ }
+    try {
+      promptTerm.write(JSON.parse(e.data).data);
+    } catch (_) {
+      /* ignore malformed frame */
+    }
   });
   es.addEventListener('exit', () => {
     es.close();
@@ -1557,13 +1749,18 @@ pdOutputTabs.addEventListener('click', (ev) => {
   setPromptOutputTab(btn.dataset.tab);
 });
 pdClose.addEventListener('click', () => promptDialog.close());
-promptDialog.addEventListener('close', () => { disposePromptTerm(); promptDialogRunId = null; });
+promptDialog.addEventListener('close', () => {
+  disposePromptTerm();
+  promptDialogRunId = null;
+});
 
 pdCopy.addEventListener('click', async () => {
   const text = currentResultText;
   const markCopied = () => {
     pdCopy.textContent = 'Copied ✓';
-    setTimeout(() => { pdCopy.textContent = 'Copy to clipboard'; }, 2000);
+    setTimeout(() => {
+      pdCopy.textContent = 'Copy to clipboard';
+    }, 2000);
   };
   try {
     if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -1584,7 +1781,10 @@ pdCopy.addEventListener('click', async () => {
       ta.select();
       const ok = document.execCommand('copy');
       ta.remove();
-      if (ok) { markCopied(); return; }
+      if (ok) {
+        markCopied();
+        return;
+      }
       throw new Error('execCommand rejected');
     } catch (_2) {
       showToast('copy failed — select the text and copy manually', { type: 'error' });
@@ -1594,7 +1794,10 @@ pdCopy.addEventListener('click', async () => {
 
 pdDismiss.addEventListener('click', async () => {
   const id = promptDialogRunId;
-  if (!id) { promptDialog.close(); return; }
+  if (!id) {
+    promptDialog.close();
+    return;
+  }
   const entry = promptRuns.get(id);
   const label = entry ? entry.label : 'this prompt';
   if (entry && entry.status === 'running') {
@@ -1602,7 +1805,9 @@ pdDismiss.addEventListener('click', async () => {
   }
   try {
     await fetch(`/api/prompts/${id}/close`, { method: 'POST' });
-  } catch (_) { /* server unreachable — button is removed regardless */ }
+  } catch (_) {
+    /* server unreachable — button is removed regardless */
+  }
   removePromptRunButton(id);
   promptDialog.close();
   showToast(`Prompt '${label}' dismissed`);
@@ -1613,7 +1818,9 @@ async function restorePromptRuns() {
     const { res, body } = await fetchJSON('/api/prompts');
     if (!res.ok) return;
     for (const run of body.runs || []) renderPromptRunButton(run);
-  } catch (_) { /* ignore */ }
+  } catch (_) {
+    /* ignore */
+  }
 }
 
 /* ---------- tiles ---------- */
@@ -1627,8 +1834,20 @@ function basename(p) {
 function disposePane(pane) {
   if (pane.resizeObserver) pane.resizeObserver.disconnect();
   if (pane.windowResize) window.removeEventListener('resize', pane.windowResize);
-  if (pane.eventSource) { try { pane.eventSource.close(); } catch (_) { /* already closed */ } }
-  if (pane.term) { try { pane.term.dispose(); } catch (_) { /* already disposed */ } }
+  if (pane.eventSource) {
+    try {
+      pane.eventSource.close();
+    } catch (_) {
+      /* already closed */
+    }
+  }
+  if (pane.term) {
+    try {
+      pane.term.dispose();
+    } catch (_) {
+      /* already disposed */
+    }
+  }
   pane.el.remove();
 }
 
@@ -1673,13 +1892,18 @@ function layoutTilePanes(entry) {
     const agentFrac = 1 / Math.pow(2, Math.ceil(k / 2));
     const vertical = rect.w >= rect.h;
     const agentSpan = (vertical ? rect.w : rect.h) * agentFrac;
-    assign.set(agent.el, vertical
-      ? { x: rect.x, y: rect.y, w: agentSpan, h: rect.h }
-      : { x: rect.x, y: rect.y, w: rect.w, h: agentSpan });
+    assign.set(
+      agent.el,
+      vertical ? { x: rect.x, y: rect.y, w: agentSpan, h: rect.h } : { x: rect.x, y: rect.y, w: rect.w, h: agentSpan },
+    );
     const terminalRect = vertical
       ? { x: rect.x + agentSpan, y: rect.y, w: rect.w - agentSpan, h: rect.h }
       : { x: rect.x, y: rect.y + agentSpan, w: rect.w, h: rect.h - agentSpan };
-    bspRect(terminals.map((p) => p.el), terminalRect, assign);
+    bspRect(
+      terminals.map((p) => p.el),
+      terminalRect,
+      assign,
+    );
   } else {
     bspRect(panes, rect, assign);
   }
@@ -1691,7 +1915,11 @@ function layoutTilePanes(entry) {
   }
   for (const pane of entry.panes) {
     if (pane.fitAddon) {
-      try { pane.fitAddon.fit(); } catch (_) { /* not laid out yet */ }
+      try {
+        pane.fitAddon.fit();
+      } catch (_) {
+        /* not laid out yet */
+      }
     }
   }
   refreshPaneActive(entry);
@@ -1707,7 +1935,13 @@ function setActivePane(entry, pane) {
   if (!entry || !pane || !entry.panes.includes(pane)) return;
   entry.activePane = pane;
   refreshPaneActive(entry);
-  if (pane.term) { try { pane.term.focus(); } catch (_) { /* disposed */ } }
+  if (pane.term) {
+    try {
+      pane.term.focus();
+    } catch (_) {
+      /* disposed */
+    }
+  }
   syncEscapeLock();
 }
 // Move the tile's focus to the next (]) or previous ([) pane in DOM order,
@@ -1715,9 +1949,12 @@ function setActivePane(entry, pane) {
 function cyclePanes(entry, direction) {
   const panes = entry && entry.panes;
   if (!panes || panes.length < 2) return;
-  const current = entry.activePane && panes.includes(entry.activePane)
-    ? panes.indexOf(entry.activePane)
-    : (direction > 0 ? -1 : panes.length); // unknown start: next cycle selects the first/last pane
+  const current =
+    entry.activePane && panes.includes(entry.activePane)
+      ? panes.indexOf(entry.activePane)
+      : direction > 0
+        ? -1
+        : panes.length; // unknown start: next cycle selects the first/last pane
   const next = (current + direction + panes.length) % panes.length;
   setActivePane(entry, panes[next]);
 }
@@ -1729,9 +1966,7 @@ function setSandboxBadge(entry, sandboxed) {
   if (!pill) return;
   pill.textContent = sandboxed ? 'sandboxed' : 'unsandboxed';
   pill.className = `pill pill-${sandboxed ? 'sandboxed' : 'unsandboxed'}`;
-  pill.title = sandboxed
-    ? 'Agent runs inside the arapuca sandbox'
-    : 'Agent runs without the arapuca sandbox';
+  pill.title = sandboxed ? 'Agent runs inside the arapuca sandbox' : 'Agent runs without the arapuca sandbox';
 }
 
 function setStatus(entry, status) {
@@ -1751,14 +1986,26 @@ function postSessionInput(id, data) {
   if (!id) return Promise.resolve(false);
   return fetch(`/api/sessions/${id}/input`, { method: 'POST', body: data })
     .then(() => true)
-    .catch(() => { setConn(false); return false; });
+    .catch(() => {
+      setConn(false);
+      return false;
+    });
 }
 
 // Build the DOM for a pane inside a tile. Terminal panes get a small bar with
 // a close button; the agent pane is borderless and shows no extra chrome.
 function createPaneElement(entry, { kind, title }) {
-  const pane = { kind, sessionId: null, term: null, fitAddon: null,
-    eventSource: null, resizeObserver: null, windowResize: null, status: 'running', el: null };
+  const pane = {
+    kind,
+    sessionId: null,
+    term: null,
+    fitAddon: null,
+    eventSource: null,
+    resizeObserver: null,
+    windowResize: null,
+    status: 'running',
+    el: null,
+  };
   const el = document.createElement('div');
   el.className = `pane pane-${kind}`;
   pane.el = el;
@@ -1823,8 +2070,15 @@ function wirePane(entry, pane, { onExit } = {}) {
     }
     return !(e.type === 'keydown' && (isNavCombo(e) || isPaneCycleCombo(e)));
   });
-  let cols = null, rows = null;
-  try { fitAddon.fit(); cols = term.cols; rows = term.rows; } catch (_) { /* not laid out yet */ }
+  let cols = null,
+    rows = null;
+  try {
+    fitAddon.fit();
+    cols = term.cols;
+    rows = term.rows;
+  } catch (_) {
+    /* not laid out yet */
+  }
   pane.initialCols = cols;
   pane.initialRows = rows;
 
@@ -1844,7 +2098,11 @@ function wirePane(entry, pane, { onExit } = {}) {
   });
 
   const sendResize = () => {
-    try { fitAddon.fit(); } catch (_) { return; }
+    try {
+      fitAddon.fit();
+    } catch (_) {
+      return;
+    }
     if (!pane.sessionId) return;
     if (term.cols !== pane.lastCols || term.rows !== pane.lastRows) {
       pane.lastCols = term.cols;
@@ -1869,11 +2127,19 @@ function wirePane(entry, pane, { onExit } = {}) {
     const es = new EventSource(`/api/sessions/${sessionId}/events`);
     pane.eventSource = es;
     es.addEventListener('output', (e) => {
-      try { term.write(JSON.parse(e.data).data); } catch (_) { /* ignore malformed frame */ }
+      try {
+        term.write(JSON.parse(e.data).data);
+      } catch (_) {
+        /* ignore malformed frame */
+      }
     });
     es.addEventListener('exit', (e) => {
       let code = null;
-      try { code = JSON.parse(e.data).code; } catch (_) { /* ignore */ }
+      try {
+        code = JSON.parse(e.data).code;
+      } catch (_) {
+        /* ignore */
+      }
       term.write(`\r\n\x1b[2m[process exited code ${code}]\x1b[0m\r\n`);
       pane.status = 'exited';
       pane.term.options.disableStdin = true;
@@ -1910,7 +2176,9 @@ function buildTerminalPane(entry, { focus = true } = {}) {
   entry.tile.querySelector('.tile-body').appendChild(pane.el);
   layout();
   wirePane(entry, pane, {
-    onExit: (p) => { removeTerminalPane(entry, p, { notifyServer: false }); },
+    onExit: (p) => {
+      removeTerminalPane(entry, p, { notifyServer: false });
+    },
   });
   renumberTerminals(entry);
   if (focus) setActivePane(entry, pane);
@@ -1934,10 +2202,19 @@ async function openTerminalPane(entry) {
   terminalOpenInflight = true;
   try {
     const pane = buildTerminalPane(entry);
-    let cols = null, rows = null;
-    try { if (pane.fitAddon) { pane.fitAddon.fit(); cols = pane.term.cols; rows = pane.term.rows; } } catch (_) { /* not laid out yet */ }
+    let cols = null,
+      rows = null;
+    try {
+      if (pane.fitAddon) {
+        pane.fitAddon.fit();
+        cols = pane.term.cols;
+        rows = pane.term.rows;
+      }
+    } catch (_) {
+      /* not laid out yet */
+    }
     const payload = { kind: 'terminal', parent: entry.tile.dataset.sessionId };
-    if (cols !== null && rows !== null) payload.cols = cols, payload.rows = rows;
+    if (cols !== null && rows !== null) ((payload.cols = cols), (payload.rows = rows));
     let res, body;
     try {
       ({ res, body } = await fetchJSON('/api/sessions', {
@@ -1977,7 +2254,9 @@ function removeTerminalPane(entry, pane, { notifyServer = true } = {}) {
   layout();
   if (entry.status === 'running') focusActivePane(entry);
   if (notifyServer && sessionId) {
-    fetch(`/api/sessions/${sessionId}/close`, { method: 'POST' }).catch(() => { /* server unreachable */ });
+    fetch(`/api/sessions/${sessionId}/close`, { method: 'POST' }).catch(() => {
+      /* server unreachable */
+    });
   }
 }
 
@@ -2009,8 +2288,16 @@ function prepareTile(project, agent, name) {
     updateGrid();
   };
 
-  return { tile, entry, pane, term: pane.term, fitAddon: pane.fitAddon,
-    cols: pane.initialCols, rows: pane.initialRows, dispose };
+  return {
+    tile,
+    entry,
+    pane,
+    term: pane.term,
+    fitAddon: pane.fitAddon,
+    cols: pane.initialCols,
+    rows: pane.initialRows,
+    dispose,
+  };
 }
 
 function createTile(session) {
@@ -2028,7 +2315,8 @@ function createTile(session) {
     delete entry.pendingTerminalOpen;
     openTerminalPane(entry);
   }
-  if (activeId === null) setActive(session.id); else tile.classList.remove('active');
+  if (activeId === null) setActive(session.id);
+  else tile.classList.remove('active');
 
   pane.attach(session.id, { fromPrepare });
 
@@ -2039,7 +2327,9 @@ function createTile(session) {
     try {
       const res = await fetch(`/api/sessions/${session.id}/close`, { method: 'POST' });
       closed = res.ok;
-    } catch (_) { /* server unreachable */ }
+    } catch (_) {
+      /* server unreachable */
+    }
     if (!closed) {
       pane.term.write('\r\n\x1b[2m[close failed; session still running]\x1b[0m\r\n');
       return;
@@ -2050,7 +2340,9 @@ function createTile(session) {
 
   // The agent pane is the tile itself: when it exits, the tile goes away
   // (terminals are closed server-side by the cascade in the server).
-  pane.onExit = () => { if (entry.status !== 'closed') setStatus(entry, 'exited'); };
+  pane.onExit = () => {
+    if (entry.status !== 'closed') setStatus(entry, 'exited');
+  };
 }
 
 /* ---------- reconnect: rebuild tiles from server state ---------- */
@@ -2079,10 +2371,14 @@ async function restoreSessions() {
       const pane = buildTerminalPane(parent, { focus: false });
       pane.attach(s.id);
     }
-  } catch (_) { /* ignore */ }
+  } catch (_) {
+    /* ignore */
+  }
 }
 
-bootstrapWorkspace().then(() => { restoreSessions(); });
+bootstrapWorkspace().then(() => {
+  restoreSessions();
+});
 pollHealth();
 restorePromptRuns();
 
@@ -2108,21 +2404,29 @@ const settingsTitle = document.getElementById('settings-title');
 let settingsState = null; // { mode: 'global'|'project', project, hash, config, custom: [{key, yaml}], schema, path, tab }
 let settingsOpenArgs = { mode: 'global', project: null };
 
-function inProjectMode() { return !!settingsState && settingsState.mode === 'project'; }
+function inProjectMode() {
+  return !!settingsState && settingsState.mode === 'project';
+}
 
-function hasProjectValue(key) { return nestedGet(settingsState.config, key) !== undefined; }
+function hasProjectValue(key) {
+  return nestedGet(settingsState.config, key) !== undefined;
+}
 
 function effectiveValue(field, target) {
   const raw = currentValue(field.key, target);
   if (raw !== undefined) return raw;
   const d = field.default; // from schema; null/undefined means "no built-in default"
-  return (d === null || d === undefined) ? undefined : d;
+  return d === null || d === undefined ? undefined : d;
 }
 
 function isEmptyValue(v) {
-  return v === undefined || v === null || v === ''
-    || (Array.isArray(v) && v.length === 0)
-    || (!Array.isArray(v) && v !== null && typeof v === 'object' && Object.keys(v).length === 0);
+  return (
+    v === undefined ||
+    v === null ||
+    v === '' ||
+    (Array.isArray(v) && v.length === 0) ||
+    (!Array.isArray(v) && v !== null && typeof v === 'object' && Object.keys(v).length === 0)
+  );
 }
 
 function includeKeyChecked(key) {
@@ -2174,30 +2478,33 @@ function escapeHtml(s) {
 const mdSanitize = window.DOMPurify
   ? (html) => window.DOMPurify.sanitize(html, { USE_PROFILES: { html: true }, ADD_ATTR: ['target'] })
   : null;
-const md = (window.markdownit && mdSanitize)
-  ? window.markdownit({
-      html: false,
-      linkify: true,
-      breaks: true,
-      highlight(code, lang) {
-        const hljs = window.hljs;
-        if (hljs) {
-          try {
-            if (lang && hljs.getLanguage(lang)) {
-              return hljs.highlight(code, { language: lang, ignoreIllegals: true }).value;
+const md =
+  window.markdownit && mdSanitize
+    ? window.markdownit({
+        html: false,
+        linkify: true,
+        breaks: true,
+        highlight(code, lang) {
+          const hljs = window.hljs;
+          if (hljs) {
+            try {
+              if (lang && hljs.getLanguage(lang)) {
+                return hljs.highlight(code, { language: lang, ignoreIllegals: true }).value;
+              }
+              return hljs.highlightAuto(code).value;
+            } catch (_) {
+              /* fall through to escaped code */
             }
-            return hljs.highlightAuto(code).value;
-          } catch (_) { /* fall through to escaped code */ }
-        }
-        return escapeHtml(code);
-      },
-    })
-  : null;
+          }
+          return escapeHtml(code);
+        },
+      })
+    : null;
 
 // Open rendered links in a new tab without leaking the opener.
 if (md) {
-  const defaultLinkOpen = md.renderer.rules.link_open ||
-    ((tokens, idx, options, env, self) => self.renderToken(tokens, idx, options));
+  const defaultLinkOpen =
+    md.renderer.rules.link_open || ((tokens, idx, options, env, self) => self.renderToken(tokens, idx, options));
   md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
     tokens[idx].attrSet('target', '_blank');
     tokens[idx].attrSet('rel', 'noopener noreferrer');
@@ -2217,7 +2524,9 @@ function setMarkdown(el, text) {
   if (el) el.innerHTML = renderMarkdown(text);
 }
 
-function sanitizeKey(key) { return key.replace(/[^A-Za-z0-9_]/g, '-'); }
+function sanitizeKey(key) {
+  return key.replace(/[^A-Za-z0-9_]/g, '-');
+}
 
 function nestedGet(d, key) {
   let cur = d;
@@ -2254,7 +2563,9 @@ function nestedDelete(d, key) {
   }
 }
 
-function structuredCloneSafe(v) { return v === undefined ? {} : JSON.parse(JSON.stringify(v)); }
+function structuredCloneSafe(v) {
+  return v === undefined ? {} : JSON.parse(JSON.stringify(v));
+}
 
 function selectedProjectConfig(state) {
   const out = {};
@@ -2281,7 +2592,10 @@ function showToast(msg, { type } = {}) {
   toastEl.textContent = msg;
   toastEl.classList.toggle('error', isError);
   toastEl.setAttribute('role', isError ? 'alert' : 'status');
-  if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
+  if (toastTimer) {
+    clearTimeout(toastTimer);
+    toastTimer = null;
+  }
   if (typeof toastEl.showPopover === 'function') {
     if (toastEl.matches(':popover-open')) toastEl.hidePopover();
     toastEl.showPopover();
@@ -2289,20 +2603,27 @@ function showToast(msg, { type } = {}) {
     toastEl.hidden = false;
     toastEl.classList.add('show');
   }
-  toastTimer = setTimeout(() => {
-    if (typeof toastEl.hidePopover === 'function') {
-      if (toastEl.matches(':popover-open')) toastEl.hidePopover();
-    } else {
-      toastEl.classList.remove('show');
-      toastEl.hidden = true;
-    }
-    toastTimer = null;
-  }, isError ? 6000 : 3000);
+  toastTimer = setTimeout(
+    () => {
+      if (typeof toastEl.hidePopover === 'function') {
+        if (toastEl.matches(':popover-open')) toastEl.hidePopover();
+      } else {
+        toastEl.classList.remove('show');
+        toastEl.hidden = true;
+      }
+      toastTimer = null;
+    },
+    isError ? 6000 : 3000,
+  );
 }
 
 function setBanner(text, isError, withReload) {
   settingsBanner.textContent = '';
-  if (!text) { settingsBanner.hidden = true; settingsBanner.classList.remove('error'); return; }
+  if (!text) {
+    settingsBanner.hidden = true;
+    settingsBanner.classList.remove('error');
+    return;
+  }
   settingsBanner.hidden = false;
   settingsBanner.classList.toggle('error', !!isError);
   settingsBanner.append(document.createTextNode(text));
@@ -2332,9 +2653,16 @@ function setFieldError(key, message) {
 }
 
 function setErrorsSummary(errors) {
-  if (!errors.length) { settingsErrors.hidden = true; settingsErrors.textContent = ''; return; }
+  if (!errors.length) {
+    settingsErrors.hidden = true;
+    settingsErrors.textContent = '';
+    return;
+  }
   settingsErrors.hidden = false;
-  settingsErrors.innerHTML = '<ul>' + errors.map(e => `<li>${escapeHtml(e.key ? e.key + ': ' : '')}${escapeHtml(e.message)}</li>`).join('') + '</ul>';
+  settingsErrors.innerHTML =
+    '<ul>' +
+    errors.map((e) => `<li>${escapeHtml(e.key ? e.key + ': ' : '')}${escapeHtml(e.message)}</li>`).join('') +
+    '</ul>';
 }
 
 function focusFirstError() {
@@ -2363,7 +2691,7 @@ function activateTab(tabId) {
 
 function renderTabs(schema) {
   settingsTabs.textContent = '';
-  const tabs = schema.groups.map(g => g.name);
+  const tabs = schema.groups.map((g) => g.name);
   tabs.push('Profiles', 'Custom keys');
   for (const name of tabs) {
     const id = name === 'Profiles' ? 'profiles' : name === 'Custom keys' ? 'custom' : sanitizeKey(name);
@@ -2417,7 +2745,9 @@ function makeFieldRow(field, opts) {
   return { row, controlWrap, hint, err, id };
 }
 
-function currentValue(key, target) { return nestedGet(target || settingsState.config, key); }
+function currentValue(key, target) {
+  return nestedGet(target || settingsState.config, key);
+}
 
 function writeValue(key, value, target) {
   const t = target || settingsState.config;
@@ -2450,7 +2780,14 @@ function buildTriBool(field, wrap, target) {
   apply();
   span.append(input, caption);
   wrap.append(span);
-  return { apply, getState: () => state, setState: (v) => { state = v; apply(); } };
+  return {
+    apply,
+    getState: () => state,
+    setState: (v) => {
+      state = v;
+      apply();
+    },
+  };
 }
 
 function buildSelect(field, wrap, target) {
@@ -2525,7 +2862,11 @@ function buildApiKey(field, wrap, target) {
   box.className = 'api-key';
   const select = document.createElement('select');
   select.id = 'f-' + sanitizeKey(field.key);
-  for (const [value, label] of [['', '(unset)'], ['environment', 'environment'], ['keychain', 'keychain']]) {
+  for (const [value, label] of [
+    ['', '(unset)'],
+    ['environment', 'environment'],
+    ['keychain', 'keychain'],
+  ]) {
     const opt = document.createElement('option');
     opt.value = value;
     opt.textContent = label;
@@ -2556,21 +2897,37 @@ function buildApiKey(field, wrap, target) {
   };
   const write = () => {
     const mode = select.value;
-    if (mode === '') { writeValue(field.key, undefined, target); return; }
+    if (mode === '') {
+      writeValue(field.key, undefined, target);
+      return;
+    }
     if (mode === 'environment') {
       const name = envName.value.trim();
       writeValue(field.key, name ? { source: 'environment', name } : undefined, target);
       return;
     }
-    const s = svc.value.trim(), a = acct.value.trim();
+    const s = svc.value.trim(),
+      a = acct.value.trim();
     writeValue(field.key, s && a ? { source: 'keychain', service: s, account: a } : undefined, target);
   };
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-    if (raw.source === 'environment') { select.value = 'environment'; envName.value = typeof raw.name === 'string' ? raw.name : ''; }
-    else if (raw.source === 'keychain') { select.value = 'keychain'; svc.value = typeof raw.service === 'string' ? raw.service : ''; acct.value = typeof raw.account === 'string' ? raw.account : ''; }
+    if (raw.source === 'environment') {
+      select.value = 'environment';
+      envName.value = typeof raw.name === 'string' ? raw.name : '';
+    } else if (raw.source === 'keychain') {
+      select.value = 'keychain';
+      svc.value = typeof raw.service === 'string' ? raw.service : '';
+      acct.value = typeof raw.account === 'string' ? raw.account : '';
+    }
   }
-  select.addEventListener('change', () => { sync(); write(); });
-  for (const el of [envName, svc, acct]) el.addEventListener('input', () => { write(); });
+  select.addEventListener('change', () => {
+    sync();
+    write();
+  });
+  for (const el of [envName, svc, acct])
+    el.addEventListener('input', () => {
+      write();
+    });
   sync();
   box.append(select, envRow, keyRow);
   wrap.append(box);
@@ -2579,7 +2936,7 @@ function buildApiKey(field, wrap, target) {
 
 function buildStringList(field, wrap, target) {
   const raw = currentValue(field.key, target);
-  let items = Array.isArray(raw) ? raw.filter(v => typeof v === 'string') : [];
+  let items = Array.isArray(raw) ? raw.filter((v) => typeof v === 'string') : [];
   const list = document.createElement('div');
   list.className = 'list-rows';
   const render = () => {
@@ -2595,20 +2952,31 @@ function buildStringList(field, wrap, target) {
       remove.type = 'button';
       remove.textContent = '×';
       remove.className = 'danger';
-      remove.addEventListener('click', () => { items.splice(index, 1); write(); render(); });
-      input.addEventListener('input', () => { items[index] = input.value; write(); });
+      remove.addEventListener('click', () => {
+        items.splice(index, 1);
+        write();
+        render();
+      });
+      input.addEventListener('input', () => {
+        items[index] = input.value;
+        write();
+      });
       rowEl.append(input, remove);
       list.append(rowEl);
     });
   };
   const write = () => {
-    const cleaned = items.map(s => s.trim()).filter(Boolean);
+    const cleaned = items.map((s) => s.trim()).filter(Boolean);
     writeValue(field.key, cleaned.length ? cleaned : undefined, target);
   };
   const add = document.createElement('button');
   add.type = 'button';
   add.textContent = 'Add directory';
-  add.addEventListener('click', () => { items.push(''); render(); write(); });
+  add.addEventListener('click', () => {
+    items.push('');
+    render();
+    write();
+  });
   render();
   wrap.append(list, add);
   return { list, write };
@@ -2617,13 +2985,15 @@ function buildStringList(field, wrap, target) {
 /* --- field row dispatch --- */
 
 function renderScalarField(field, parent) {
-  const { row, controlWrap, hint, err, id } = makeFieldRow(field, { includeKey: inProjectMode() });
+  const { row, controlWrap, hint } = makeFieldRow(field, { includeKey: inProjectMode() });
   let control = null;
   if (field.widget === 'tribool') control = buildTriBool(field, controlWrap);
   else if (field.widget === 'select') control = buildSelect(field, controlWrap);
   else if (field.widget === 'int' || field.widget === 'float') control = buildNumberInput(field, controlWrap);
-  else if (field.widget === 'context') { control = buildTextInput(field, controlWrap); hint.textContent = 'accepts e.g. 65536, 64k, 1m'; }
-  else if (field.widget === 'api_key') control = buildApiKey(field, controlWrap);
+  else if (field.widget === 'context') {
+    control = buildTextInput(field, controlWrap);
+    hint.textContent = 'accepts e.g. 65536, 64k, 1m';
+  } else if (field.widget === 'api_key') control = buildApiKey(field, controlWrap);
   else if (field.widget === 'string_list') control = buildStringList(field, controlWrap);
   else if (field.widget === 'text') control = buildTextInput(field, controlWrap);
   else control = buildTextInput(field, controlWrap);
@@ -2648,12 +3018,14 @@ function renderScalarField(field, parent) {
     forget.type = 'button';
     forget.className = 'linklike forget-credentials';
     forget.textContent = 'Forget credentials';
-    forget.title = 'Drop every keychain credential cached by this server process (nothing is deleted from the keychain)';
+    forget.title =
+      'Drop every keychain credential cached by this server process (nothing is deleted from the keychain)';
     forget.addEventListener('click', () => forgetCachedCredentials(forget));
     controlWrap.append(forget);
     hint.textContent = 'Cached keys live in memory for this server process only';
   }
-  if (field.widget === 'text' && field.kind === 'url') hint.textContent = 'https endpoint; credentials, query and fragment are rejected';
+  if (field.widget === 'text' && field.kind === 'url')
+    hint.textContent = 'https endpoint; credentials, query and fragment are rejected';
   parent.append(row);
   return control;
 }
@@ -2731,14 +3103,14 @@ function buildMemberControl(member, wrap, entry, prefix) {
   return input;
 }
 
-function buildSimpleListRows(entry, memberKey, placeholder, rowValidator) {
+function buildSimpleListRows(entry, memberKey, placeholder) {
   const container = document.createElement('div');
   const list = document.createElement('div');
   list.className = 'list-rows';
   const raw = nestedGet(entry, memberKey);
-  let items = Array.isArray(raw) ? raw.filter(v => typeof v === 'string') : [];
+  let items = Array.isArray(raw) ? raw.filter((v) => typeof v === 'string') : [];
   const write = () => {
-    const cleaned = items.map(s => s.trim()).filter(Boolean);
+    const cleaned = items.map((s) => s.trim()).filter(Boolean);
     if (cleaned.length) nestedSet(entry, memberKey, cleaned);
     else nestedDelete(entry, memberKey);
   };
@@ -2753,8 +3125,15 @@ function buildSimpleListRows(entry, memberKey, placeholder, rowValidator) {
       input.placeholder = placeholder || '';
       input.autocomplete = 'off';
       const remove = makeTrashButton('Remove volume');
-      remove.addEventListener('click', () => { items.splice(index, 1); write(); render(); });
-      input.addEventListener('input', () => { items[index] = input.value; write(); });
+      remove.addEventListener('click', () => {
+        items.splice(index, 1);
+        write();
+        render();
+      });
+      input.addEventListener('input', () => {
+        items[index] = input.value;
+        write();
+      });
       rowEl.append(input, remove);
       list.append(rowEl);
     });
@@ -2762,7 +3141,11 @@ function buildSimpleListRows(entry, memberKey, placeholder, rowValidator) {
   const add = document.createElement('button');
   add.type = 'button';
   add.textContent = 'Add';
-  add.addEventListener('click', () => { items.push(''); render(); write(); });
+  add.addEventListener('click', () => {
+    items.push('');
+    render();
+    write();
+  });
   render();
   container.append(list, add);
   return container;
@@ -2773,9 +3156,10 @@ function buildEnvironmentRows(entry) {
   const list = document.createElement('div');
   list.className = 'list-rows';
   const raw = nestedGet(entry, 'environment');
-  let rows = raw && typeof raw === 'object' && !Array.isArray(raw)
-    ? Object.entries(raw).map(([k, v]) => ({ key: k, value: String(v) }))
-    : [];
+  let rows =
+    raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? Object.entries(raw).map(([k, v]) => ({ key: k, value: String(v) }))
+      : [];
   const write = () => {
     const obj = {};
     for (const row of rows) {
@@ -2791,15 +3175,34 @@ function buildEnvironmentRows(entry) {
       const rowEl = document.createElement('div');
       rowEl.className = 'list-row';
       const k = document.createElement('input');
-      k.type = 'text'; k.placeholder = 'KEY'; k.value = row.key; k.autocomplete = 'off';
-      const eq = document.createElement('span'); eq.textContent = '=';
+      k.type = 'text';
+      k.placeholder = 'KEY';
+      k.value = row.key;
+      k.autocomplete = 'off';
+      const eq = document.createElement('span');
+      eq.textContent = '=';
       const v = document.createElement('input');
-      v.type = 'text'; v.placeholder = 'VALUE'; v.value = row.value; v.autocomplete = 'off';
+      v.type = 'text';
+      v.placeholder = 'VALUE';
+      v.value = row.value;
+      v.autocomplete = 'off';
       const remove = document.createElement('button');
-      remove.type = 'button'; remove.textContent = '×'; remove.className = 'danger';
-      remove.addEventListener('click', () => { rows.splice(index, 1); write(); render(); });
-      k.addEventListener('input', () => { rows[index].key = k.value; write(); });
-      v.addEventListener('input', () => { rows[index].value = v.value; write(); });
+      remove.type = 'button';
+      remove.textContent = '×';
+      remove.className = 'danger';
+      remove.addEventListener('click', () => {
+        rows.splice(index, 1);
+        write();
+        render();
+      });
+      k.addEventListener('input', () => {
+        rows[index].key = k.value;
+        write();
+      });
+      v.addEventListener('input', () => {
+        rows[index].value = v.value;
+        write();
+      });
       rowEl.append(k, eq, v, remove);
       list.append(rowEl);
     });
@@ -2807,7 +3210,11 @@ function buildEnvironmentRows(entry) {
   const add = document.createElement('button');
   add.type = 'button';
   add.textContent = 'Add variable';
-  add.addEventListener('click', () => { rows.push({ key: '', value: '' }); render(); write(); });
+  add.addEventListener('click', () => {
+    rows.push({ key: '', value: '' });
+    render();
+    write();
+  });
   render();
   container.append(list, add);
   return container;
@@ -2817,19 +3224,22 @@ function buildEnvironmentRows(entry) {
 
 const MODEL_PROTOCOLS = ['openai-completions', 'openai-responses', 'anthropic-messages'];
 
-function buildModelsTable(entry, prefix) {
+function buildModelsTable(entry) {
   const container = document.createElement('div');
-  let rows = Array.isArray(entry.models) ? entry.models.filter(m => m && typeof m === 'object').map(m => ({ ...m })) : [];
+  let rows = Array.isArray(entry.models)
+    ? entry.models.filter((m) => m && typeof m === 'object').map((m) => ({ ...m }))
+    : [];
   const table = document.createElement('table');
   table.className = 'models-table';
   const thead = document.createElement('thead');
-  thead.innerHTML = '<tr><th>id *</th><th>name</th><th>protocol</th><th>context_window</th><th>max_output_tokens</th><th>reasoning</th><th>supports_developer_role</th><th></th></tr>';
+  thead.innerHTML =
+    '<tr><th>id *</th><th>name</th><th>protocol</th><th>context_window</th><th>max_output_tokens</th><th>reasoning</th><th>supports_developer_role</th><th></th></tr>';
   table.append(thead);
   const tbody = document.createElement('tbody');
   table.append(tbody);
   const write = () => {
     const cleaned = rows
-      .map(r => {
+      .map((r) => {
         const out = { ...r };
         for (const k of Object.keys(out)) {
           if (out[k] === '' || out[k] === undefined) delete out[k];
@@ -2837,7 +3247,7 @@ function buildModelsTable(entry, prefix) {
         if (typeof out.id === 'string') out.id = out.id.trim();
         return out;
       })
-      .filter(r => Object.keys(r).length > 0);
+      .filter((r) => Object.keys(r).length > 0);
     if (cleaned.length) nestedSet(entry, 'models', cleaned);
     else nestedDelete(entry, 'models');
   };
@@ -2846,18 +3256,22 @@ function buildModelsTable(entry, prefix) {
     let state = row[key] === true ? 'true' : row[key] === false ? 'false' : 'unset';
     const input = document.createElement('input');
     input.type = 'checkbox';
-    const apply = () => { input.indeterminate = state === 'unset'; input.checked = state === 'true'; };
+    const apply = () => {
+      input.indeterminate = state === 'unset';
+      input.checked = state === 'true';
+    };
     input.addEventListener('click', () => {
       state = state === 'unset' ? 'true' : state === 'true' ? 'false' : 'unset';
       apply();
-      if (state === 'unset') delete row[key]; else row[key] = state === 'true';
+      if (state === 'unset') delete row[key];
+      else row[key] = state === 'true';
       write();
     });
     apply();
     td.append(input);
     return td;
   };
-  const textCell = (row, key, placeholder, width) => {
+  const textCell = (row, key, placeholder) => {
     const td = document.createElement('td');
     const input = document.createElement('input');
     input.type = 'text';
@@ -2866,7 +3280,8 @@ function buildModelsTable(entry, prefix) {
     if (row[key] !== undefined) input.value = String(row[key]);
     input.addEventListener('input', () => {
       const v = input.value.trim();
-      if (v === '') delete row[key]; else row[key] = v;
+      if (v === '') delete row[key];
+      else row[key] = v;
       write();
     });
     td.append(input);
@@ -2887,7 +3302,8 @@ function buildModelsTable(entry, prefix) {
     }
     select.value = typeof row.protocol === 'string' ? row.protocol : '';
     select.addEventListener('change', () => {
-      if (select.value === '') delete row.protocol; else row.protocol = select.value;
+      if (select.value === '') delete row.protocol;
+      else row.protocol = select.value;
       write();
     });
     td.append(select);
@@ -2904,18 +3320,32 @@ function buildModelsTable(entry, prefix) {
       remove.type = 'button';
       remove.textContent = '×';
       remove.className = 'danger';
-      remove.addEventListener('click', () => { rows.splice(index, 1); write(); render(); });
+      remove.addEventListener('click', () => {
+        rows.splice(index, 1);
+        write();
+        render();
+      });
       removeCell.append(remove);
-      tr.append(idCell, textCell(row, 'name', 'display name'), protocolCell(row),
-        textCell(row, 'context_window', 'e.g. 64k'), textCell(row, 'max_output_tokens', 'e.g. 4k'),
-        triCell(row, 'reasoning'), triCell(row, 'supports_developer_role'), removeCell);
+      tr.append(
+        idCell,
+        textCell(row, 'name', 'display name'),
+        protocolCell(row),
+        textCell(row, 'context_window', 'e.g. 64k'),
+        textCell(row, 'max_output_tokens', 'e.g. 4k'),
+        triCell(row, 'reasoning'),
+        triCell(row, 'supports_developer_role'),
+        removeCell,
+      );
       tbody.append(tr);
     });
   };
   const add = document.createElement('button');
   add.type = 'button';
   add.textContent = 'Add model';
-  add.addEventListener('click', () => { rows.push({ id: '' }); render(); });
+  add.addEventListener('click', () => {
+    rows.push({ id: '' });
+    render();
+  });
   render();
   container.append(table, add);
   return container;
@@ -2995,9 +3425,10 @@ function renderCollectionSection(collection) {
 function validateCollectionName(collection, name, existing) {
   const re = collection.kind === 'cloud_providers' ? PROVIDER_ID_RE : PROFILE_NAME_RE;
   if (!name) return 'name must not be empty';
-  if (!re.test(name)) return collection.kind === 'cloud_providers'
-    ? "id must contain only letters, digits, '_' or '-'"
-    : 'name must be alphanumeric/underscore and not \'default\' or \'active\'';
+  if (!re.test(name))
+    return collection.kind === 'cloud_providers'
+      ? "id must contain only letters, digits, '_' or '-'"
+      : "name must be alphanumeric/underscore and not 'default' or 'active'";
   if (collection.kind !== 'cloud_providers' && (name === 'default' || name === 'active')) {
     return "name must not be 'default' or 'active'";
   }
@@ -3036,14 +3467,20 @@ function renderCollectionEntry(collection, name, entry) {
     const q = document.createElement('span');
     q.textContent = `Remove ${name}?`;
     const yes = document.createElement('button');
-    yes.type = 'button'; yes.className = 'danger'; yes.textContent = 'Remove';
+    yes.type = 'button';
+    yes.className = 'danger';
+    yes.textContent = 'Remove';
     const no = document.createElement('button');
-    no.type = 'button'; no.textContent = 'Keep';
+    no.type = 'button';
+    no.textContent = 'Keep';
     yes.addEventListener('click', () => {
       nestedDelete(settingsState.config, `${collection.prefix}.${name}`);
       rerenderCollections();
     });
-    no.addEventListener('click', () => { removeWrap.textContent = ''; removeWrap.append(removeBtn); });
+    no.addEventListener('click', () => {
+      removeWrap.textContent = '';
+      removeWrap.append(removeBtn);
+    });
     confirm.append(q, yes, no);
     removeWrap.append(confirm);
   });
@@ -3091,7 +3528,7 @@ function renderCollectionEntry(collection, name, entry) {
       const label = document.createElement('label');
       label.textContent = 'Models';
       const controlWrap = document.createElement('div');
-      controlWrap.append(buildModelsTable(entry, `${collection.prefix}.${name}.models`));
+      controlWrap.append(buildModelsTable(entry));
       const err = document.createElement('div');
       err.className = 'field-error';
       row.append(label, controlWrap, err);
@@ -3127,7 +3564,7 @@ function renderProfilesPanel(schema) {
 /* --- custom keys tab --- */
 
 function managedPrefixes() {
-  return settingsState.schema.collections.map(c => c.prefix);
+  return settingsState.schema.collections.map((c) => c.prefix);
 }
 
 function managedKeys() {
@@ -3173,12 +3610,17 @@ function renderCustomPanel() {
       textarea.rows = 2;
       textarea.value = entry.yaml;
       textarea.spellcheck = false;
-      textarea.addEventListener('input', () => { settingsState.custom[index].yaml = textarea.value; });
+      textarea.addEventListener('input', () => {
+        settingsState.custom[index].yaml = textarea.value;
+      });
       const remove = document.createElement('button');
       remove.type = 'button';
       remove.textContent = '×';
       remove.className = 'danger';
-      remove.addEventListener('click', () => { settingsState.custom.splice(index, 1); renderRows(); });
+      remove.addEventListener('click', () => {
+        settingsState.custom.splice(index, 1);
+        renderRows();
+      });
       row.append(keyInput, textarea, remove);
       listEl.append(row);
     });
@@ -3225,7 +3667,7 @@ function isGlobalOnlyEntry(entry) {
 function validateCustomKeyClient(key) {
   const k = key.trim();
   if (!k) return 'key must not be empty';
-  if (k.split('.').some(p => !p)) return 'key segments must not be empty';
+  if (k.split('.').some((p) => !p)) return 'key segments must not be empty';
   if (inProjectMode() && isGlobalOnlyKey(k)) return 'server.* is a global setting; set it in the global configuration';
   const managed = managedKeys();
   if (managed.has(k)) return 'key is already managed by Arkai; edit it in its group instead';
@@ -3243,62 +3685,64 @@ function openSettingsDialog(args) {
   const mode = args.mode === 'project' ? 'project' : 'global';
   const project = mode === 'project' ? args.project : null;
   settingsOpenArgs = { mode, project };
-  const base = mode === 'project'
-    ? `/api/project-config?project=${encodeURIComponent(project)}`
-    : '/api/global-config';
+  const base = mode === 'project' ? `/api/project-config?project=${encodeURIComponent(project)}` : '/api/global-config';
   const label = mode === 'project' ? 'project' : 'global';
   settingsDialog.classList.toggle('project-mode', mode === 'project');
   settingsTitle.textContent = mode === 'project' ? 'Project configuration' : 'Global configuration';
-  apiCall(base, { method: 'GET' }).then(({ res, body }) => {
-    settingsPanels.textContent = '';
-    settingsTabs.textContent = '';
-    settingsErrors.hidden = true;
-    if (res.status === 200 && body && body.schema) {
-      settingsState = {
-        mode,
-        project: body.project || null,
-        hash: body.hash,
-        config: structuredCloneSafe(body.config),
-        custom: Array.isArray(body.custom_keys)
-          ? body.custom_keys
-              .filter(e => !(mode === 'project' && isGlobalOnlyEntry(e)))
-              .map(e => ({ key: e.key, yaml: e.yaml }))
-          : [],
-        schema: body.schema,
-        path: body.path,
-        tab: null,
-        cleared: false,
-      };
-      settingsPath.textContent = body.path || '';
-      setBanner(null);
-      settingsSave.disabled = false;
-      renderSettingsDialog();
-      settingsDialog.showModal();
-      activateTab(settingsTabs.querySelector('.settings-tab')?.dataset.tab || 'Agent');
-      return;
-    }
-    if (res.status === 422 && body) {
+  apiCall(base, { method: 'GET' })
+    .then(({ res, body }) => {
+      settingsPanels.textContent = '';
+      settingsTabs.textContent = '';
+      settingsErrors.hidden = true;
+      if (res.status === 200 && body && body.schema) {
+        settingsState = {
+          mode,
+          project: body.project || null,
+          hash: body.hash,
+          config: structuredCloneSafe(body.config),
+          custom: Array.isArray(body.custom_keys)
+            ? body.custom_keys
+                .filter((e) => !(mode === 'project' && isGlobalOnlyEntry(e)))
+                .map((e) => ({ key: e.key, yaml: e.yaml }))
+            : [],
+          schema: body.schema,
+          path: body.path,
+          tab: null,
+          cleared: false,
+        };
+        settingsPath.textContent = body.path || '';
+        setBanner(null);
+        settingsSave.disabled = false;
+        renderSettingsDialog();
+        settingsDialog.showModal();
+        activateTab(settingsTabs.querySelector('.settings-tab')?.dataset.tab || 'Agent');
+        return;
+      }
+      if (res.status === 422 && body) {
+        settingsState = null;
+        settingsPath.textContent = (body && body.path) || '';
+        setBanner((body && body.error) || `The ${label} configuration file could not be loaded.`, true);
+        settingsSave.disabled = true;
+        settingsDialog.showModal();
+        return;
+      }
       settingsState = null;
-      settingsPath.textContent = (body && body.path) || '';
-      setBanner((body && body.error) || `The ${label} configuration file could not be loaded.`, true);
+      settingsPath.textContent = '';
+      setBanner((body && body.error) || `failed to load ${label} configuration (${res.status})`, true);
       settingsSave.disabled = true;
       settingsDialog.showModal();
-      return;
-    }
-    settingsState = null;
-    settingsPath.textContent = '';
-    setBanner((body && body.error) || `failed to load ${label} configuration (${res.status})`, true);
-    settingsSave.disabled = true;
-    settingsDialog.showModal();
-  }).catch(err => {
-    settingsState = null;
-    setBanner(`failed to load ${label} configuration: ${err}`, true);
-    settingsSave.disabled = true;
-    settingsDialog.showModal();
-  });
+    })
+    .catch((err) => {
+      settingsState = null;
+      setBanner(`failed to load ${label} configuration: ${err}`, true);
+      settingsSave.disabled = true;
+      settingsDialog.showModal();
+    });
 }
 
-function openSettings() { openSettingsDialog({ mode: 'global' }); }
+function openSettings() {
+  openSettingsDialog({ mode: 'global' });
+}
 
 function renderSettingsDialog() {
   settingsPanels.textContent = '';
@@ -3314,7 +3758,11 @@ async function apiCall(path, options) {
   options = options || {};
   const res = await fetch(path, options);
   let body = null;
-  try { body = await res.json(); } catch (_) { /* no body */ }
+  try {
+    body = await res.json();
+  } catch (_) {
+    /* no body */
+  }
   return { res, body };
 }
 
@@ -3357,7 +3805,7 @@ function validateSettingsClient() {
     const field = fieldForRow(key, row);
     const ctrl = row.querySelector('input:not(.include-key), select, textarea');
     if (!ctrl) continue;
-    const message = validateControl(field, ctrl, key, row);
+    const message = validateControl(field, ctrl, key);
     if (message) {
       fieldRowError(row, message);
       errors.push({ key, message });
@@ -3371,7 +3819,15 @@ function validateSettingsClient() {
         errors.push({ key: `inference.profiles.${name}.model`, message: 'model is required' });
         markRowInvalid(`inference.profiles.${name}.model`, 'model is required');
       }
-      for (const setting of ['temperature', 'top_p', 'top_k', 'min_p', 'presence_penalty', 'frequency_penalty', 'repetition_penalty']) {
+      for (const setting of [
+        'temperature',
+        'top_p',
+        'top_k',
+        'min_p',
+        'presence_penalty',
+        'frequency_penalty',
+        'repetition_penalty',
+      ]) {
         const v = nestedGet(entry, setting);
         if (v === undefined) continue;
         if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) {
@@ -3382,82 +3838,105 @@ function validateSettingsClient() {
     }
   }
   if (!collectionExcluded('sandbox.profiles')) {
-  for (const [name, entry] of Object.entries(nestedGet(settingsState.config, 'sandbox.profiles') || {})) {
-    for (const [member, min] of Object.entries(INT_MEMBER_MIN)) {
-      const v = nestedGet(entry, member);
-      if (v === undefined) continue;
-      if (!Number.isInteger(v) || v < min) {
-        errors.push({ key: `sandbox.profiles.${name}.${member}`, message: `must be an integer >= ${min}` });
-        markRowInvalid(`sandbox.profiles.${name}.${member}`, `must be an integer >= ${min}`);
+    for (const [name, entry] of Object.entries(nestedGet(settingsState.config, 'sandbox.profiles') || {})) {
+      for (const [member, min] of Object.entries(INT_MEMBER_MIN)) {
+        const v = nestedGet(entry, member);
+        if (v === undefined) continue;
+        if (!Number.isInteger(v) || v < min) {
+          errors.push({ key: `sandbox.profiles.${name}.${member}`, message: `must be an integer >= ${min}` });
+          markRowInvalid(`sandbox.profiles.${name}.${member}`, `must be an integer >= ${min}`);
+        }
       }
-    }
-    const vol = nestedGet(entry, 'volume');
-    if (vol !== undefined) {
-      if (!Array.isArray(vol) || vol.some(v => typeof v !== 'string' || !VOLUME_RE.test(v))) {
-        errors.push({ key: `sandbox.profiles.${name}.volume`, message: 'entries must match /path[:ro]' });
-        markRowInvalid(`sandbox.profiles.${name}.volume`, 'entries must match /path[:ro]');
+      const vol = nestedGet(entry, 'volume');
+      if (vol !== undefined) {
+        if (!Array.isArray(vol) || vol.some((v) => typeof v !== 'string' || !VOLUME_RE.test(v))) {
+          errors.push({ key: `sandbox.profiles.${name}.volume`, message: 'entries must match /path[:ro]' });
+          markRowInvalid(`sandbox.profiles.${name}.volume`, 'entries must match /path[:ro]');
+        }
       }
-    }
-    const env = nestedGet(entry, 'environment');
-    if (env !== undefined) {
-      if (typeof env !== 'object' || env === null || Array.isArray(env)) {
-        errors.push({ key: `sandbox.profiles.${name}.environment`, message: 'must be KEY=VALUE pairs' });
-        markRowInvalid(`sandbox.profiles.${name}.environment`, 'must be KEY=VALUE pairs');
-      } else {
-        for (const k of Object.keys(env)) {
-          if (!ENV_NAME_RE.test(k)) {
-            errors.push({ key: `sandbox.profiles.${name}.environment`, message: `invalid environment key ${k}` });
-            markRowInvalid(`sandbox.profiles.${name}.environment`, `invalid environment key ${k}`);
-            break;
+      const env = nestedGet(entry, 'environment');
+      if (env !== undefined) {
+        if (typeof env !== 'object' || env === null || Array.isArray(env)) {
+          errors.push({ key: `sandbox.profiles.${name}.environment`, message: 'must be KEY=VALUE pairs' });
+          markRowInvalid(`sandbox.profiles.${name}.environment`, 'must be KEY=VALUE pairs');
+        } else {
+          for (const k of Object.keys(env)) {
+            if (!ENV_NAME_RE.test(k)) {
+              errors.push({ key: `sandbox.profiles.${name}.environment`, message: `invalid environment key ${k}` });
+              markRowInvalid(`sandbox.profiles.${name}.environment`, `invalid environment key ${k}`);
+              break;
+            }
           }
         }
       }
     }
   }
-  }
   if (!collectionExcluded('agent.cloud.custom.providers')) {
-  for (const [id, provider] of Object.entries(nestedGet(settingsState.config, 'agent.cloud.custom.providers') || {})) {
-    const baseErr = !PROVIDER_ID_RE.test(id) ? "id must contain only letters, digits, '_' or '-'" : null;
-    if (baseErr) errors.push({ key: `agent.cloud.custom.providers.${id}`, message: baseErr });
-    const protocol = nestedGet(provider, 'protocol');
-    if (protocol !== undefined && !MODEL_PROTOCOLS.includes(protocol)) {
-      errors.push({ key: `agent.cloud.custom.providers.${id}.protocol`, message: 'unsupported protocol' });
-    }
-    const discover = nestedGet(provider, 'discover_models');
-    if (discover !== undefined && typeof discover !== 'boolean') {
-      errors.push({ key: `agent.cloud.custom.providers.${id}.discover_models`, message: 'must be a boolean' });
-      markRowInvalid(`agent.cloud.custom.providers.${id}.discover_models`, 'must be a boolean');
-    }
-    const apiKey = nestedGet(provider, 'api_key');
-    const apiErr = validateApiKeyClient(apiKey);
-    if (apiErr) {
-      errors.push({ key: `agent.cloud.custom.providers.${id}.api_key`, message: apiErr });
-      markRowInvalid(`agent.cloud.custom.providers.${id}.api_key`, apiErr);
-    }
-    const models = nestedGet(provider, 'models');
-    if (models !== undefined) {
-      if (!Array.isArray(models)) {
-        errors.push({ key: `agent.cloud.custom.providers.${id}.models`, message: 'must be a list' });
-      } else {
-        const seen = new Set();
-        models.forEach((m, i) => {
-          const idm = m && typeof m.id === 'string' ? m.id.trim() : '';
-          if (!idm) errors.push({ key: `agent.cloud.custom.providers.${id}.models`, message: `models[${i}].id is required` });
-          else if (seen.has(idm)) errors.push({ key: `agent.cloud.custom.providers.${id}.models`, message: `duplicate model id ${idm}` });
-          seen.add(idm);
-          if (m && m.context_window !== undefined && !CONTEXT_RE.test(String(m.context_window)) && !Number.isInteger(m.context_window)) {
-            errors.push({ key: `agent.cloud.custom.providers.${id}.models`, message: `models[${i}].context_window must be a token size` });
-          }
-          if (m && m.max_output_tokens !== undefined && !CONTEXT_RE.test(String(m.max_output_tokens)) && !Number.isInteger(m.max_output_tokens)) {
-            errors.push({ key: `agent.cloud.custom.providers.${id}.models`, message: `models[${i}].max_output_tokens must be a token size` });
-          }
-          if (m && m.protocol !== undefined && !MODEL_PROTOCOLS.includes(m.protocol)) {
-            errors.push({ key: `agent.cloud.custom.providers.${id}.models`, message: `models[${i}].protocol must be one of the supported protocols` });
-          }
-        });
+    for (const [id, provider] of Object.entries(
+      nestedGet(settingsState.config, 'agent.cloud.custom.providers') || {},
+    )) {
+      const baseErr = !PROVIDER_ID_RE.test(id) ? "id must contain only letters, digits, '_' or '-'" : null;
+      if (baseErr) errors.push({ key: `agent.cloud.custom.providers.${id}`, message: baseErr });
+      const protocol = nestedGet(provider, 'protocol');
+      if (protocol !== undefined && !MODEL_PROTOCOLS.includes(protocol)) {
+        errors.push({ key: `agent.cloud.custom.providers.${id}.protocol`, message: 'unsupported protocol' });
+      }
+      const discover = nestedGet(provider, 'discover_models');
+      if (discover !== undefined && typeof discover !== 'boolean') {
+        errors.push({ key: `agent.cloud.custom.providers.${id}.discover_models`, message: 'must be a boolean' });
+        markRowInvalid(`agent.cloud.custom.providers.${id}.discover_models`, 'must be a boolean');
+      }
+      const apiKey = nestedGet(provider, 'api_key');
+      const apiErr = validateApiKeyClient(apiKey);
+      if (apiErr) {
+        errors.push({ key: `agent.cloud.custom.providers.${id}.api_key`, message: apiErr });
+        markRowInvalid(`agent.cloud.custom.providers.${id}.api_key`, apiErr);
+      }
+      const models = nestedGet(provider, 'models');
+      if (models !== undefined) {
+        if (!Array.isArray(models)) {
+          errors.push({ key: `agent.cloud.custom.providers.${id}.models`, message: 'must be a list' });
+        } else {
+          const seen = new Set();
+          models.forEach((m, i) => {
+            const idm = m && typeof m.id === 'string' ? m.id.trim() : '';
+            if (!idm)
+              errors.push({ key: `agent.cloud.custom.providers.${id}.models`, message: `models[${i}].id is required` });
+            else if (seen.has(idm))
+              errors.push({ key: `agent.cloud.custom.providers.${id}.models`, message: `duplicate model id ${idm}` });
+            seen.add(idm);
+            if (
+              m &&
+              m.context_window !== undefined &&
+              !CONTEXT_RE.test(String(m.context_window)) &&
+              !Number.isInteger(m.context_window)
+            ) {
+              errors.push({
+                key: `agent.cloud.custom.providers.${id}.models`,
+                message: `models[${i}].context_window must be a token size`,
+              });
+            }
+            if (
+              m &&
+              m.max_output_tokens !== undefined &&
+              !CONTEXT_RE.test(String(m.max_output_tokens)) &&
+              !Number.isInteger(m.max_output_tokens)
+            ) {
+              errors.push({
+                key: `agent.cloud.custom.providers.${id}.models`,
+                message: `models[${i}].max_output_tokens must be a token size`,
+              });
+            }
+            if (m && m.protocol !== undefined && !MODEL_PROTOCOLS.includes(m.protocol)) {
+              errors.push({
+                key: `agent.cloud.custom.providers.${id}.models`,
+                message: `models[${i}].protocol must be one of the supported protocols`,
+              });
+            }
+          });
+        }
       }
     }
-  }
   }
   if (!projectMode || includeKeyChecked('agent.cloud.custom.api_key')) {
     const rootApiKey = nestedGet(settingsState.config, 'agent.cloud.custom.api_key');
@@ -3502,7 +3981,10 @@ function fieldForRow(key, row) {
     // member rows: prefix.member -> find collection by prefix
     for (const c of settingsState.schema.collections) {
       if (key.startsWith(c.prefix + '.')) {
-        const memberKey = key.slice(c.prefix.length + 2).split('.').pop();
+        const memberKey = key
+          .slice(c.prefix.length + 2)
+          .split('.')
+          .pop();
         for (const m of c.members) if (m.key === memberKey) return m;
       }
     }
@@ -3514,7 +3996,7 @@ function fieldForRow(key, row) {
   return null;
 }
 
-function validateControl(field, ctrl, key, row) {
+function validateControl(field, ctrl, key) {
   if (!field) return null;
   if (field.widget === 'int' || field.widget === 'float') {
     const v = ctrl.value.trim();
@@ -3523,8 +4005,10 @@ function validateControl(field, ctrl, key, row) {
     if (!re.test(v)) return field.widget === 'int' ? 'must be an integer' : 'must be a number';
     const parsed = field.widget === 'int' ? parseInt(v, 10) : parseFloat(v);
     if (!Number.isFinite(parsed)) return 'must be a number';
-    if (field.minimum !== null && field.minimum !== undefined && parsed < field.minimum) return `must be >= ${field.minimum}`;
-    if (field.maximum !== null && field.maximum !== undefined && parsed > field.maximum) return `must be <= ${field.maximum}`;
+    if (field.minimum !== null && field.minimum !== undefined && parsed < field.minimum)
+      return `must be >= ${field.minimum}`;
+    if (field.maximum !== null && field.maximum !== undefined && parsed > field.maximum)
+      return `must be <= ${field.maximum}`;
     return null;
   }
   if (field.widget === 'context') {
@@ -3541,7 +4025,7 @@ function validateControl(field, ctrl, key, row) {
     const raw = nestedGet(settingsState.config, key);
     if (raw === undefined) return null;
     if (!Array.isArray(raw)) return 'must be a list of strings';
-    if (raw.some(v => typeof v !== 'string' || !v.trim())) return 'entries must be non-empty strings';
+    if (raw.some((v) => typeof v !== 'string' || !v.trim())) return 'entries must be non-empty strings';
     return null;
   }
   return null;
@@ -3576,10 +4060,10 @@ settingsForm.addEventListener('submit', async (ev) => {
   }
   // drop entries with empty yaml (meaning: delete the key)
   let customKeys = settingsState.custom
-    .map(e => ({ key: e.key.trim(), yaml: e.yaml }))
-    .filter(e => e.yaml.trim() !== '');
+    .map((e) => ({ key: e.key.trim(), yaml: e.yaml }))
+    .filter((e) => e.yaml.trim() !== '');
   if (isProject) {
-    customKeys = customKeys.filter(e => {
+    customKeys = customKeys.filter((e) => {
       const row = settingsPanels.querySelector(`.custom-row[data-key="${CSS.escape(e.key)}"]`);
       const box = row ? row.querySelector('.include-key.custom-include') : null;
       return !box || box.checked;
@@ -3588,15 +4072,20 @@ settingsForm.addEventListener('submit', async (ev) => {
   const configPayload = isProject ? selectedProjectConfig(settingsState) : settingsState.config;
   // Clear may have removed every override; the user explicitly asked for deletion,
   // so send an explicit delete request instead of silently leaving a stale file.
-  const wantDelete = isProject && Object.keys(configPayload).length === 0
-    && customKeys.length === 0 && settingsState.cleared;
+  const wantDelete =
+    isProject && Object.keys(configPayload).length === 0 && customKeys.length === 0 && settingsState.cleared;
   if (isProject && Object.keys(configPayload).length === 0 && customKeys.length === 0 && !settingsState.cleared) {
     // Empty selection: leave .arkai.yaml untouched, close silently.
     settingsDialog.close();
     settingsState = null;
     return;
   }
-  const payload = { hash: settingsState.hash, config: configPayload, custom_keys: customKeys, ...(wantDelete ? { delete: true } : {}) };
+  const payload = {
+    hash: settingsState.hash,
+    config: configPayload,
+    custom_keys: customKeys,
+    ...(wantDelete ? { delete: true } : {}),
+  };
   settingsSave.disabled = true;
   try {
     const { res, body } = await apiCall(base, {
@@ -3644,7 +4133,15 @@ projectConfigBtn.addEventListener('click', () => {
   openSettingsDialog({ mode: 'project', project: projectInput.value.trim() });
 });
 
-settingsCancel.addEventListener('click', () => { settingsDialog.close(); settingsState = null; });
-settingsClose.addEventListener('click', () => { settingsDialog.close(); settingsState = null; });
-settingsDialog.addEventListener('close', () => { settingsState = null; });
+settingsCancel.addEventListener('click', () => {
+  settingsDialog.close();
+  settingsState = null;
+});
+settingsClose.addEventListener('click', () => {
+  settingsDialog.close();
+  settingsState = null;
+});
+settingsDialog.addEventListener('close', () => {
+  settingsState = null;
+});
 settingsBtn.addEventListener('click', () => openSettings());
