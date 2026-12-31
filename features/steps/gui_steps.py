@@ -155,6 +155,20 @@ def step_session_created_in_workspace(context, name):
     assert session_calls[0]["json"]["workspace"] == expected
 
 
+@then("the session was requested without sandbox")  # ty: ignore[call-non-callable]
+def step_session_requested_without_sandbox(context):
+    session_calls = [c for c in context.http_calls if c["url"].endswith("/api/sessions")]
+    assert session_calls, f"no session creation call in {context.http_calls}"
+    assert session_calls[0]["json"].get("sandbox") is False
+
+
+@then("the session was requested with sandbox")  # ty: ignore[call-non-callable]
+def step_session_requested_with_sandbox(context):
+    session_calls = [c for c in context.http_calls if c["url"].endswith("/api/sessions")]
+    assert session_calls, f"no session creation call in {context.http_calls}"
+    assert session_calls[0]["json"].get("sandbox") is True
+
+
 @when('I run "arkai gui {cmd}"')  # ty: ignore[call-non-callable]
 def step_run_arkai_gui(context, cmd):
     """Run an `arkai gui` subcommand with mocked server/HTTP boundaries."""
@@ -200,6 +214,8 @@ def step_run_arkai_gui(context, cmd):
                 local=False,
                 no_browser=False,
                 port=None,
+                no_sandbox=False,
+                force_sandbox=False,
             )
             i = 1
             while i < len(parts):
@@ -213,6 +229,12 @@ def step_run_arkai_gui(context, cmd):
                 elif arg == "--port" and i + 1 < len(parts):
                     namespace.port = int(parts[i + 1])
                     i += 2
+                elif arg == "--no-sandbox":
+                    namespace.no_sandbox = True
+                    i += 1
+                elif arg == "--force-sandbox":
+                    namespace.force_sandbox = True
+                    i += 1
                 else:
                     namespace.directory = arg
                     i += 1
