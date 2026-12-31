@@ -41,6 +41,12 @@ The top bar has a theme toggle (moon = dark, sun = light, computer/monitor = aut
 
 Sessions created from the GUI launch agents that follow the resolved GUI theme at startup. Running sessions are not re-themed when you toggle the top-bar button; create a new session to get the new appearance. At session creation the GUI sends the resolved (`light` or `dark`, never `auto`) theme to the server, which passes `ARKAI_THEME=light|dark` and `COLORFGBG` in the session environment (`ARKAI_GUI=1` already marks GUI-launched sessions). Per agent, on startup: pi launches with `--use-theme system`; opencode launches with inline CLI config `theme.mode=system` (merged over your `cli.json`); omp auto-follows the terminal background (OSC 11 / `COLORFGBG`). Setting `agent.theme` in the configuration overrides this for pi and opencode. `arkai agent start` in a plain terminal is unchanged.
 
+## Full screen
+
+The top bar has a full-screen toggle next to the theme button (corner-expand icon). Clicking it asks the browser to show the GUI in full screen via the Fullscreen API; the icon switches to corner-compress and clicking again (or pressing `Esc`) exits. The button reflects the actual state: it tracks `fullscreenchange`, so entering or leaving full screen by any means (including the browser's own shortcuts) updates the icon, and is disabled when the browser does not support the Fullscreen API. No configuration is written.
+
+While in full screen, the browser normally reserves `Esc` to exit full screen. Because `Esc` is a common key in terminals (vi, TUIs), Chromium's Keyboard Lock API is used to route `Esc` to the page whenever a session terminal pane has keyboard focus; at other times `Esc` keeps its browser meaning and exits full screen. In the locked state a long-press of `Esc` still exits full screen (browser-enforced), and the toolbar toggle always works. Firefox and Safari do not support the Keyboard Lock API, so there `Esc` always exits full screen and cannot be delivered to a terminal — exit full screen first if you need `Esc` in a terminal.
+
 ## Start and stop
 
 ```bash

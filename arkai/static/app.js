@@ -244,6 +244,77 @@ if (colorSchemeQuery) {
 }
 document.getElementById('theme-btn').addEventListener('click', cycleTheme);
 applyTheme(getThemeMode());
+/* ---------- full screen toggle ---------- */
+const fullscreenBtn = document.getElementById('fullscreen-btn');
+const fullscreenSupported = !!(document.documentElement.requestFullscreen);
+function isFullscreen() { return !!document.fullscreenElement; }
+// While fullscreen and a session terminal pane has keyboard focus, ask
+// Chromium to lock Escape to the page (Keyboard Lock API) so the terminal
+// receives it (vi, etc.) instead of the browser consuming it to leave
+// fullscreen. Chromium keeps an escape hatch: long-pressing Esc still exits
+// fullscreen. Outside this situation Escape keeps its browser meaning
+// (exit fullscreen). Firefox/Safari do not support the API, so there Esc
+// always exits fullscreen first — no page-side interception exists.
+const escapeLockSupported = !!(navigator.keyboard && typeof navigator.keyboard.lock === 'function');
+let escapeLockActive = false; // best-effort record of our lock state
+let escapeLockQueue = Promise.resolve();
+function terminalPaneFocused() {
+  const el = document.activeElement;
+  return !!(el && el.closest && el.closest('.pane .term-host'));
+}
+// Transitions are serialized through a promise queue: each queued pass
+// recomputes the desired state from scratch, so a rapid focus change or
+// fullscreen toggle converges to the correct final state instead of
+// interleaving lock()/unlock() calls.
+function syncEscapeLock() {
+  escapeLockQueue = escapeLockQueue.then(async () => {
+    const shouldLock = !!document.fullscreenElement && escapeLockSupported && terminalPaneFocused();
+    try {
+      if (shouldLock === escapeLockActive) return;
+      if (shouldLock) {
+        await navigator.keyboard.lock(['Escape']);
+        escapeLockActive = true;
+      } else {
+        await navigator.keyboard.unlock();
+        escapeLockActive = false;
+      }
+    } catch (_) {
+      escapeLockActive = false; // lock unavailable/denied: default browser behavior stands
+    }
+  }).catch(() => {});
+}
+function updateFullscreenBtn() {
+  const active = isFullscreen();
+  document.documentElement.dataset.fullscreen = active ? 'true' : 'false';
+  if (!fullscreenBtn) return;
+  const label = active ? 'Exit full screen' : 'Enter full screen';
+  fullscreenBtn.title = label;
+  fullscreenBtn.setAttribute('aria-label', `${label}. Activate to toggle.`);
+}
+async function toggleFullscreen() {
+  try {
+    if (isFullscreen()) {
+      await document.exitFullscreen();
+    } else {
+      await document.documentElement.requestFullscreen();
+    }
+  } catch (err) {
+    showToast(`Full screen unavailable: ${(err && err.message) || err}`, { type: 'error' });
+  }
+}
+if (fullscreenBtn) {
+  if (!fullscreenSupported) {
+    fullscreenBtn.disabled = true;
+    fullscreenBtn.title = 'Full screen is not supported by this browser';
+    fullscreenBtn.setAttribute('aria-label', 'Full screen is not supported by this browser');
+  } else {
+    fullscreenBtn.addEventListener('click', toggleFullscreen);
+  }
+}
+document.addEventListener('fullscreenchange', () => { updateFullscreenBtn(); syncEscapeLock(); });
+document.addEventListener('focusin', () => { syncEscapeLock(); });
+updateFullscreenBtn();
+document.addEventListener('focusout', () => { syncEscapeLock(); });
 
 function setActive(id) {
   if (activeId === id) return;
@@ -261,6 +332,7 @@ function focusActivePane(entry) {
   if (pane && pane.term) {
     try { pane.term.focus(); } catch (_) { /* disposed */ }
   }
+  syncEscapeLock();
 }
 
 // Ctrl+Alt+Arrow is ours by definition (macOS swallows plain Ctrl+Arrow; GNOME
@@ -1617,6 +1689,7 @@ function setActivePane(entry, pane) {
   entry.activePane = pane;
   refreshPaneActive(entry);
   if (pane.term) { try { pane.term.focus(); } catch (_) { /* disposed */ } }
+  syncEscapeLock();
 }
 // Move the tile's focus to the next (]) or previous ([) pane in DOM order,
 // wrapping at the ends. No-op when the tile holds a single pane.
