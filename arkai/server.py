@@ -97,10 +97,12 @@ class Session:
         workspace: str,
         kind: str = "agent",
         parent_id: str | None = None,
+        sandboxed: bool = False,
     ):
         self.id = uuid.uuid4().hex
         self.kind = kind
         self.parent_id = parent_id
+        self.sandboxed = bool(sandboxed)
         self.project = project
         self.agent = agent
         self.name = name
@@ -143,6 +145,7 @@ class Session:
             "status": self.status,
             "created_at": self.created_at,
             "exit_code": self.exit_code,
+            "sandboxed": self.sandboxed,
         }
 
 
@@ -154,6 +157,7 @@ def _agent_start_command(
     model: str | None = None,
     target: str = "default",
     cloud_service: str | None = None,
+    sandbox: bool | None = None,
 ):
     arkai_bin = shutil.which("arkai")
     if arkai_bin:
@@ -170,12 +174,28 @@ def _agent_start_command(
         cmd += ["--session", name]
     elif reset_session:
         cmd.append("-S")
+    if sandbox is True:
+        cmd.append("--force-sandbox")
+    elif sandbox is False:
+        cmd.append("--no-sandbox")
     for volume in volumes or []:
         cmd += ["--volume", volume]
     return cmd
 
 
 SESSION_TARGETS = ("default", "local", "cloud")
+
+
+def _sandbox_enabled_for(cfg):
+    """Effective sandbox state for a session in this config.
+
+    Mirrors `arkai agent start`: the sandbox runs unless `sandbox.enabled`
+    is false or the deprecated inverse `sandbox.disable` is true. GUI
+    sessions pass no --no-sandbox flag, so no further overrides apply.
+    """
+    enabled = arkai_config.get_config_value(cfg, "sandbox.enabled", True)
+    disabled = arkai_config.get_config_value(cfg, "sandbox.disable", False)
+    return bool(enabled) and not bool(disabled)
 
 
 def _validate_model(model):
@@ -236,9 +256,7 @@ def config_summary(project):
         ),
         "valid_agents": sorted(arkai_config.VALID_AGENTS),
         "agent_mode": arkai_config.get_config_value(cfg, "agent.mode", "local"),
-        "sandbox_enabled": arkai_config.get_config_value(
-            cfg, "sandbox.enabled", arkai_config.DEFAULTS["sandbox"]["enabled"]
-        ),
+        "sandbox_enabled": _sandbox_enabled_for(cfg),
         "wtmcp_enabled": arkai_config.get_config_value(
             cfg, "wtmcp.enabled", arkai_config.DEFAULTS["wtmcp"]["enabled"]
         ),
@@ -336,6 +354,7 @@ class SessionManager:
         target: str = "default",
         cloud_service: str | None = None,
         workspace: str | None = None,
+        sandbox: bool | None = None,
     ):
         resolved = _validate_project(project)
         if agent not in arkai_config.VALID_AGENTS:
@@ -369,16 +388,38 @@ class SessionManager:
             model=model,
             target=target,
             cloud_service=cloud_service,
+            sandbox=sandbox,
         )
 
+        cfg = arkai_config.load_config(project_dir=resolved)
         credential_env = _session_credential_bindings(resolved)
         env = _session_child_env(os.environ, credential_env, theme)
+        sandboxed = _sandbox_enabled_for(cfg) if sandbox is None else bool(sandbox)
         return self._spawn(
-            resolved, cmd, env, winsize, workspace_token, kind="agent", agent=agent, name=name or ""
+            resolved,
+            cmd,
+            env,
+            winsize,
+            workspace_token,
+            kind="agent",
+            agent=agent,
+            name=name or "",
+            sandboxed=sandboxed,
         )
 
     def _spawn(
-        self, project, cmd, env, winsize, workspace_token, *, kind, agent, name, parent_id=None
+        self,
+        project,
+        cmd,
+        env,
+        winsize,
+        workspace_token,
+        *,
+        kind,
+        agent,
+        name,
+        parent_id=None,
+        sandboxed=False,
     ):
         """Fork `cmd` under a PTY and register it as a session of `kind`."""
         pid, fd = os.forkpty()
@@ -394,7 +435,15 @@ class SessionManager:
                 os._exit(127)
 
         session = Session(
-            project, agent, name, pid, fd, workspace=workspace_token, kind=kind, parent_id=parent_id
+            project,
+            agent,
+            name,
+            pid,
+            fd,
+            workspace=workspace_token,
+            kind=kind,
+            parent_id=parent_id,
+            sandboxed=sandboxed,
         )
         set_winsize(fd, winsize[0], winsize[1])
         with self.lock:
@@ -1115,6 +1164,9 @@ class Handler(BaseHTTPRequestHandler):
         volumes = payload.get("volumes")
         if volumes is not None and not isinstance(volumes, list):
             return self._json(400, {"error": "volumes must be a list of strings"})
+        sandbox = payload.get("sandbox")
+        if sandbox is not None and not isinstance(sandbox, bool):
+            return self._json(400, {"error": "sandbox must be a boolean"})
         try:
             session = MANAGER.create_session(
                 project,
@@ -1129,6 +1181,7 @@ class Handler(BaseHTTPRequestHandler):
                 target=target,
                 cloud_service=cloud_service,
                 workspace=workspace,
+                sandbox=sandbox,
             )
         except ValueError as exc:
             return self._json(400, {"error": str(exc)})

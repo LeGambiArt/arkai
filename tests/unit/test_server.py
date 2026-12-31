@@ -813,6 +813,96 @@ def test_config_summary_omits_cloud_credentials(tmp_path, monkeypatch):
     assert "cloud_credentials" not in summary
 
 
+def test_agent_start_command_includes_sandbox_model(monkeypatch):
+    monkeypatch.setattr(server.shutil, "which", lambda name: None)
+    assert server._agent_start_command("omp", sandbox=True)[-1] == "--force-sandbox"
+    assert server._agent_start_command("omp", sandbox=False)[-1] == "--no-sandbox"
+    assert "--force-sandbox" not in server._agent_start_command("omp")
+    assert "--no-sandbox" not in server._agent_start_command("omp")
+
+
+def _run_create_session(tmp_path, monkeypatch, cfg, mgr=None, sandbox=None):
+    """Run SessionManager.create_session with fork/exec/threads stubbed.
+
+    `cfg` is returned by every load_config call, mirroring a single
+    effective config. Pass `mgr` to reuse the manager in a later step.
+    """
+    captured = {}
+
+    class FakeThread:
+        def start(self):
+            pass
+
+    monkeypatch.setattr(server.os, "forkpty", lambda: (4246, 95))
+    monkeypatch.setattr(server, "set_winsize", lambda fd, cols, rows: None)
+    monkeypatch.setattr(server.shutil, "which", lambda name: None)
+    monkeypatch.setattr(server.threading, "Thread", lambda *a, **k: FakeThread())
+    monkeypatch.setattr(
+        server, "_session_child_env", lambda base_env, cred, theme=None: dict(base_env)
+    )
+    monkeypatch.setattr(server.arkai_config, "load_config", lambda project_dir: cfg)
+
+    def fake_command(agent, name, reset_session, volumes=None, **kwargs):
+        return ["arkai", "agent", "start", "--agent", agent]
+
+    monkeypatch.setattr(server, "_agent_start_command", fake_command)
+
+    mgr = mgr or _new_manager()
+    orig_spawn = mgr._spawn
+
+    def spy_spawn(*args, **kwargs):
+        session = orig_spawn(*args, **kwargs)
+        captured["session"] = session
+        return session
+
+    monkeypatch.setattr(mgr, "_spawn", spy_spawn)
+    mgr.create_session(project=str(tmp_path), agent="opencode", sandbox=sandbox)
+    return captured["session"]
+
+
+def _new_manager():
+    return server.SessionManager()
+
+
+def test_create_session_sandboxed_by_default(tmp_path, monkeypatch):
+    session = _run_create_session(tmp_path, monkeypatch, {})
+    assert session.sandboxed is True
+    assert session.to_dict()["sandboxed"] is True
+
+
+def test_create_session_sandbox_override_disables(tmp_path, monkeypatch):
+    session = _run_create_session(tmp_path, monkeypatch, {}, sandbox=False)
+    assert session.sandboxed is False
+    assert session.to_dict()["sandboxed"] is False
+
+
+def test_create_session_sandbox_override_forces_on(tmp_path, monkeypatch):
+    session = _run_create_session(
+        tmp_path, monkeypatch, {"sandbox": {"enabled": False}}, sandbox=True
+    )
+    assert session.sandboxed is True
+    assert session.to_dict()["sandboxed"] is True
+
+
+def test_create_session_sandbox_disabled_by_config(tmp_path, monkeypatch):
+    session = _run_create_session(tmp_path, monkeypatch, {"sandbox": {"enabled": False}})
+    assert session.sandboxed is False
+    assert session.to_dict()["sandboxed"] is False
+
+
+def test_create_session_sandbox_disable_deprecated_key(tmp_path, monkeypatch):
+    session = _run_create_session(tmp_path, monkeypatch, {"sandbox": {"disable": True}})
+    assert session.sandboxed is False
+
+
+def test_terminal_sessions_are_never_sandboxed(tmp_path, monkeypatch):
+    mgr = _new_manager()
+    parent = _run_create_session(tmp_path, monkeypatch, {}, mgr=mgr)
+    monkeypatch.setattr(server.os, "forkpty", lambda: (4247, 94))
+    terminal = mgr.create_terminal(parent.id)
+    assert terminal.sandboxed is False
+
+
 def test_prompt_config_summary_uses_project_agent(tmp_path, monkeypatch):
     project = tmp_path / "proj"
     project.mkdir()
@@ -1367,7 +1457,18 @@ def test_create_terminal_spawns_login_shell(tmp_path, monkeypatch):
     real_spawn = server.SessionManager._spawn
 
     def spy_spawn(
-        self, project, cmd, env, winsize, workspace_token, *, kind, agent, name, parent_id=None
+        self,
+        project,
+        cmd,
+        env,
+        winsize,
+        workspace_token,
+        *,
+        kind,
+        agent,
+        name,
+        parent_id=None,
+        sandboxed=False,
     ):
         captured["cmd"] = cmd
         captured["project"] = project
@@ -1386,6 +1487,7 @@ def test_create_terminal_spawns_login_shell(tmp_path, monkeypatch):
             agent=agent,
             name=name,
             parent_id=parent_id,
+            sandboxed=sandboxed,
         )
 
     monkeypatch.setattr(server.SessionManager, "_spawn", spy_spawn)
