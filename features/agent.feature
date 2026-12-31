@@ -23,6 +23,12 @@ Feature: Agent Execution
     Then the exit code is 0
     And wtmcp was not started
 
+  Scenario: Agent requires sandbox with --force-sandbox flag when config disables it
+    Given a valid .arkai.yaml file with sandbox disabled
+    When I run "arkai agent start" with "--force-sandbox" in a TTY
+    Then the exit code is 0
+    And the agent was sandboxed
+
   Scenario: Agent skips sandbox with --no-sandbox flag
     Given a valid .arkai.yaml file
     When I run "arkai agent start" with "--no-sandbox" in a TTY

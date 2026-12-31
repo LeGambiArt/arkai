@@ -31,7 +31,9 @@ volume paths are resolved before Arkai passes them to Arapuca; environment
 values beginning with `~/` are expanded as well. This applies to profile
 settings and the per-run overrides. `--no-sandbox` (or
 `sandbox.enabled: false` in configuration) bypasses the boundary; use it
-only when you accept the risk.
+only when you accept the risk. The inverse flag `--force-sandbox`
+requires the boundary even when the configuration disables it; it cannot
+be combined with `--no-sandbox`.
 
 Arkai configures OMP's spelling and autocomplete together with
 `agent.omp.text_checking` (enabled by default). For interactive OMP sessions

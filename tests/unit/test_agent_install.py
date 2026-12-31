@@ -579,3 +579,61 @@ def test_pi_omits_mcp_config_when_mcp_is_disabled(tmp_path: Path, monkeypatch) -
 
     assert "--mcp-config" not in popen.call_args.args[0]
     assert not (agent_dir / "mcp.json").exists()
+
+
+def test_agent_context_force_sandbox_overrides_disabled_config(tmp_path: Path, monkeypatch) -> None:
+    """--force-sandbox keeps the sandbox when the configuration disables it."""
+    from arkai import agent_opencode
+
+    core_dir = tmp_path / "opencode" / ".opencode" / "bin"
+    monkeypatch.setattr(agent_opencode, "get_core_dir", lambda: core_dir)
+    cfg = {
+        "agent": {"name": "opencode"},
+        "inference": {"model": "test.gguf"},
+        "sandbox": {"enabled": False},
+    }
+
+    with (
+        patch.object(agent.config, "load_config", return_value=cfg),
+        patch.object(agent.config, "validate_config", return_value=True),
+        patch.object(agent.inference, "is_inference_running", return_value=True),
+        patch.object(agent.inference, "get_inference_model", return_value="test"),
+        patch.object(
+            agent.utils, "resolve_binary", return_value=str(core_dir / "opencode")
+        ) as resolve,
+    ):
+        with agent._agent_context("opencode", no_mcp=True, force_sandbox=True) as ctx:
+            assert ctx.use_sandbox is True
+
+    resolve.assert_any_call(str(core_dir / "opencode"))
+    resolve.assert_any_call("arapuca")
+
+
+def test_agent_context_force_sandbox_loses_to_no_sandbox(tmp_path: Path, monkeypatch) -> None:
+    """--no-sandbox wins over --force-sandbox."""
+    from arkai import agent_opencode
+
+    core_dir = tmp_path / "opencode" / ".opencode" / "bin"
+    monkeypatch.setattr(agent_opencode, "get_core_dir", lambda: core_dir)
+    cfg = {
+        "agent": {"name": "opencode"},
+        "inference": {"model": "test.gguf"},
+        "sandbox": {"enabled": False},
+    }
+
+    with (
+        patch.object(agent.config, "load_config", return_value=cfg),
+        patch.object(agent.config, "validate_config", return_value=True),
+        patch.object(agent.inference, "is_inference_running", return_value=True),
+        patch.object(agent.inference, "get_inference_model", return_value="test"),
+        patch.object(
+            agent.utils, "resolve_binary", return_value=str(core_dir / "opencode")
+        ) as resolve,
+    ):
+        with agent._agent_context(
+            "opencode", no_mcp=True, force_sandbox=True, no_sandbox=True
+        ) as ctx:
+            assert ctx.use_sandbox is False
+
+    # `arapuca` is never validated when the sandbox is off; `opencode` binary is.
+    resolve.assert_called_once_with(str(core_dir / "opencode"))

@@ -39,8 +39,9 @@ def exec_cmd(args: argparse.Namespace | None = None) -> None:
                 agent_env,
                 args.port,  # ty: ignore[missing-union-attribute]
                 args.backend,  # ty: ignore[missing-union-attribute]
-                getattr(args, "cloud", None),
-                getattr(args, "local", False),
+                cloud_services=getattr(args, "cloud", None),
+                local_inference=getattr(args, "local", False),
+                force_sandbox=args.force_sandbox,  # ty: ignore[missing-union-attribute]
                 session_name=args.session_name,  # ty: ignore[missing-union-attribute]
                 reset_session=args.reset_session,  # ty: ignore[missing-union-attribute]
             )
@@ -59,8 +60,9 @@ def exec_cmd(args: argparse.Namespace | None = None) -> None:
                 args.output,  # ty: ignore[missing-union-attribute]
                 args.port,  # ty: ignore[missing-union-attribute]
                 args.backend,  # ty: ignore[missing-union-attribute]
-                getattr(args, "cloud", None),
-                getattr(args, "local", False),
+                cloud_services=getattr(args, "cloud", None),
+                local_inference=getattr(args, "local", False),
+                force_sandbox=args.force_sandbox,  # ty: ignore[missing-union-attribute]
             )
         case "install":
             cmd_agent_install(args.agent_name)  # ty: ignore[missing-union-attribute]
@@ -82,7 +84,13 @@ def _add_agent_common_args(parser: argparse.ArgumentParser) -> None:
         help="Do not start inference engine server",
     )
     parser.add_argument("-M", "--no-mcp", action="store_true", help="Skip wtmcp initialization")
-    parser.add_argument("--no-sandbox", action="store_true", help="Skip arapuca sandbox")
+    sandbox_mode = parser.add_mutually_exclusive_group()
+    sandbox_mode.add_argument("--no-sandbox", action="store_true", help="Skip arapuca sandbox")
+    sandbox_mode.add_argument(
+        "--force-sandbox",
+        action="store_true",
+        help="Require the arapuca sandbox even if the configuration disables it",
+    )
     parser.add_argument(
         "-s",
         "--sandbox",
@@ -310,6 +318,7 @@ def _agent_context(
     backend: str | None = None,
     cloud_services: list[str] | None = None,
     local_inference: bool = False,
+    force_sandbox: bool = False,
 ) -> Generator[AgentContext, None, None]:
     """Set up and tear down agent infrastructure.
 
@@ -324,6 +333,7 @@ def _agent_context(
         no_start_inference: Do not start inference engine
         no_mcp: Skip wtmcp initialization regardless of config
         no_sandbox: Skip arapuca sandbox regardless of config
+        force_sandbox: Require the sandbox even if the configuration disables it
         sandbox_cwd: Override the directory mounted and set as cwd in the sandbox
         sandbox_profile: Use specific sandbox profile for this run
         sandbox_volume: List of volumes to mount in the sandbox
@@ -440,10 +450,12 @@ def _agent_context(
         and not no_mcp
     )
     use_sandbox = (
-        bool(config.get_config_value(cfg, "sandbox.enabled", True))
-        and not bool(config.get_config_value(cfg, "sandbox.disable", False))
-        and not no_sandbox
-    )
+        (
+            bool(config.get_config_value(cfg, "sandbox.enabled", True))
+            and not bool(config.get_config_value(cfg, "sandbox.disable", False))
+        )
+        or force_sandbox
+    ) and not no_sandbox
     use_inference = (
         bool(config.get_config_value(cfg, "inference.enabled", True)) and not no_start_inference
     )
@@ -973,6 +985,7 @@ def cmd_agent(
     port: int | None = None,
     backend: str | None = None,
     cloud_services: list[str] | None = None,
+    force_sandbox: bool = False,
     local_inference: bool = False,
     session_name: str | None = None,
     reset_session: bool = False,
@@ -987,6 +1000,7 @@ def cmd_agent(
         no_start_inference: Do not start inference engine
         no_mcp: Skip wtmcp initialization regardless of config
         no_sandbox: Skip arapuca sandbox regardless of config
+        force_sandbox: Require the sandbox even if the configuration disables it
         sandbox_cwd: Override the directory mounted and set as cwd in the sandbox
         sandbox_profile: Use specific sandbox profile for this run
         sandbox_volume: List of volumes to mount in the sandbox
@@ -1072,6 +1086,7 @@ def cmd_agent(
         no_start_inference = no_start_inference or saved_options.get("no_start_inference", False)
         no_mcp = no_mcp or saved_options.get("no_mcp", False)
         no_sandbox = no_sandbox or saved_options.get("no_sandbox", False)
+        force_sandbox = force_sandbox or saved_options.get("force_sandbox", False)
         saved_workdir = session.get("working_directory")
         if not isinstance(saved_workdir, str):
             raise RuntimeError("Session metadata is missing its working directory")
@@ -1107,6 +1122,7 @@ def cmd_agent(
                 "no_start_inference": no_start_inference,
                 "no_mcp": no_mcp,
                 "no_sandbox": no_sandbox,
+                "force_sandbox": force_sandbox,
                 "sandbox_profile": sandbox_profile,
                 "sandbox_volume": sandbox_volume,
                 "port": port,
@@ -1136,10 +1152,12 @@ def cmd_agent(
             backend=backend,
             cloud_services=cloud_services,
             local_inference=local_inference,
+            force_sandbox=force_sandbox,
         ) as ctx:
             launch_options = session.setdefault("launch_options", {})
             launch_options["no_mcp"] = no_mcp or not ctx.use_mcp
             launch_options["no_sandbox"] = no_sandbox or not ctx.use_sandbox
+            launch_options["force_sandbox"] = bool(force_sandbox and ctx.use_sandbox)
             launch_options["cloud_services"] = list(ctx.cloud_services)
             launch_options["sandbox_profile"] = sandbox_profile or config.get_config_value(
                 ctx.cfg, "sandbox.active_profile"
@@ -1251,6 +1269,7 @@ def cmd_agent_prompt(
     port: int | None = None,
     backend: str | None = None,
     cloud_services: list[str] | None = None,
+    force_sandbox: bool = False,
     local_inference: bool = False,
 ) -> None:
     """Run agent non-interactively with a prompt.
@@ -1268,6 +1287,7 @@ def cmd_agent_prompt(
         no_start_inference: Do not start inference engine
         no_mcp: Skip wtmcp initialization regardless of config
         no_sandbox: Skip arapuca sandbox regardless of config
+        force_sandbox: Require the sandbox even if the configuration disables it
         sandbox_cwd: Override the directory mounted and set as cwd in the sandbox
         sandbox_profile: Use specific sandbox profile for this run
         sandbox_volume: List of volumes to mount in the sandbox
@@ -1311,6 +1331,7 @@ def cmd_agent_prompt(
         backend=backend,
         cloud_services=cloud_services,
         local_inference=local_inference,
+        force_sandbox=force_sandbox,
     ) as ctx:
         result = _dispatch_agent(ctx, prompt, capture_stdout=True)
 
