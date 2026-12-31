@@ -238,7 +238,7 @@ field and the merged configuration, detects out-of-band edits to the file
 (via a semantic hash; conflicts refuse the save and offer a Reload), and
 rejects anything invalid with inline errors. The project-scope `.arkai.yaml`
 is neither read nor written by this dialog.
-The **Server** tab edits the `server.*` keys (`enabled`, `port`, `cache_credentials`) that were previously only editable with `arkai config edit --global` or by hand. The `cache_credentials` row carries a **Forget credentials** button that drops every keychain credential cached by this server process (nothing is deleted from the keychain); it takes effect immediately and does not touch the saved configuration.
+The **Server** tab (shown only in the global dialog, never in the project dialog) edits the `server.*` keys (`enabled`, `port`, `cache_credentials`) that were previously only editable with `arkai config edit --global` or by hand. The `cache_credentials` row carries a **Forget credentials** button that drops every keychain credential cached by this server process (nothing is deleted from the keychain); it takes effect immediately and does not touch the saved configuration.
 
 ### Project configuration
 
