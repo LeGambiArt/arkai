@@ -308,7 +308,50 @@ const SHIFT_ENTER_SEQUENCE = '\x1b[27;2;13~'; // CSI 27;2;13~ = modifyOtherKeys 
 // fresh pointermove we no longer know where the pointer is, so the warp is skipped
 // (keyboard focus still moves).
 let lastPointerPos = null;
-window.addEventListener('pointermove', (e) => { lastPointerPos = { x: e.clientX, y: e.clientY }; }, true);
+// Timestamp until which pointer-driven focus changes (focus follows mouse) are ignored.
+// Set by keyboard navigation: browsers fire pointerover/pointermove as a result of
+// the OS warp (or with no pointer event at all), and those must not yank focus back
+// to the tile under the pointer. Suppression is lifted by pointer movement that is
+// not the programmatic warp, or by the timeout.
+const MOUSE_FOCUS_SUPPRESS_MS = 750;
+const WARP_ECHO_TOLERANCE_PX = 3;
+let mouseFocusSuppressedUntil = 0;
+// Expected viewport positions of pending keyboard-nav warps. pointermove
+// events landing on one of these are programmatic echoes, not the user, so
+// they must not lift the focus-follow-mouse suppression. Entries expire with
+// the suppression window, so rapid consecutive navigations are covered and the
+// list stays bounded.
+let warpEchoTargets = []; // [{x, y, until}]
+function pruneWarpEchoes(now) {
+  warpEchoTargets = warpEchoTargets.filter((t) => t.until > now);
+}
+function suppressMouseFocus(target) {
+  const now = performance.now();
+  mouseFocusSuppressedUntil = now + MOUSE_FOCUS_SUPPRESS_MS;
+  pruneWarpEchoes(now);
+  if (target) warpEchoTargets.push({ x: target.x, y: target.y, until: mouseFocusSuppressedUntil });
+}
+function liftMouseFocusSuppression() {
+  mouseFocusSuppressedUntil = 0;
+}
+function mouseFocusSuppressed() {
+  return performance.now() < mouseFocusSuppressedUntil;
+}
+window.addEventListener('pointermove', (e) => {
+  const pos = { x: e.clientX, y: e.clientY };
+  const now = performance.now();
+  if (now < mouseFocusSuppressedUntil) {
+    pruneWarpEchoes(now);
+    if (warpEchoTargets.some((t) => Math.hypot(pos.x - t.x, pos.y - t.y) <= WARP_ECHO_TOLERANCE_PX)) {
+      lastPointerPos = pos; // programmatic warp echo; keep focus on the keyboard-selected tile
+      return;
+    }
+    // Movement away from every pending warp target (or any movement when no
+    // warp was scheduled) means the user is back in mouse control.
+    liftMouseFocusSuppression();
+  }
+  lastPointerPos = pos;
+}, true);
 window.addEventListener('scroll', () => { lastPointerPos = null; }, true);
 window.addEventListener('resize', () => { lastPointerPos = null; });
 
@@ -338,15 +381,17 @@ function navigateToTile(key) {
   }
   if (!best) return; // grid edge: no-op (key already swallowed by preventDefault)
   const id = best.dataset.sessionId;
+  const r = best.getBoundingClientRect();
+  const center = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  const willWarp = !!lastPointerPos;
+  suppressMouseFocus(willWarp ? center : null);
   setActive(id);
   focusActivePane(sessions.get(id));
-  if (!lastPointerPos) return; // pointer position unknown (page hasn't seen it move): focus moved, pointer stays
+  if (!willWarp) return; // pointer position unknown (page hasn't seen it move): focus moved, pointer stays
   // Warp the OS pointer to the target's center. Send a viewport-relative DELTA from the
   // last known pointer position: translating by the same offset on every platform avoids
   // relying on screenX/screenY conventions (they differ across browsers on macOS
   // multi-monitor setups and were warping the pointer to the wrong display).
-  const r = best.getBoundingClientRect();
-  const center = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
   const dx = center.x - lastPointerPos.x;
   const dy = center.y - lastPointerPos.y;
   fetch('/api/mouse/warp', {
@@ -354,7 +399,10 @@ function navigateToTile(key) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ dx, dy, scale: window.devicePixelRatio || 1 }),
   }).then((res) => {
-    if (res.ok) lastPointerPos = center;
+    // Only the echo case: still suppressed means no user pointermove happened
+    // since the navigation. Align the tracked position with the OS pointer; if
+    // the user already moved, suppression lifted and their position wins.
+    if (res.ok && mouseFocusSuppressed()) lastPointerPos = center;
   }).catch(() => console.warn('mouse warp failed: pointer left in place'));
 }
 
@@ -377,6 +425,7 @@ tilesEl.addEventListener('pointerover', (e) => {
   if (!tile) return;
   if (e.relatedTarget && tile.contains(e.relatedTarget)) return; // moving inside the tile
   if (drag) return; // never change focus mid-drag (ghost is pointer-events:none)
+  if (mouseFocusSuppressed()) return; // keyboard nav owns focus until the pointer moves
   const id = tile.dataset.sessionId;
   setActive(id);
   focusActivePane(sessions.get(id));
@@ -506,6 +555,7 @@ window.addEventListener('keydown', (e) => {
   if (isPaneCycleCombo(e)) {
     const direction = paneCycleDirection(e);
     // The active pane lives inside the active tile; no-op with nothing focused.
+    suppressMouseFocus();
     cyclePanes(sessions.get(activeId), direction);
     return;
   }
@@ -1683,6 +1733,7 @@ function wirePane(entry, pane, { onExit } = {}) {
   pane.el.addEventListener('pointerover', (e) => {
     if (drag) return;
     if (e.relatedTarget && pane.el.contains(e.relatedTarget)) return;
+    if (mouseFocusSuppressed()) return; // keyboard nav owns focus until the pointer moves
     setActivePane(entry, pane);
   });
 
