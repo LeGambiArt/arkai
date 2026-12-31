@@ -90,13 +90,27 @@ arkai config edit --global
 arkai config edit --project
 ```
 
-Arkai also ships an optional local web GUI for sessions; see the
-[GUI guide](docs/guides/gui.md) (`arkai server start`, then `arkai gui workspace`).
+## Graphical interface
+
+Arkai also ships an optional local web GUI for sessions. Start the
+server first, then open the workspace in a browser:
+
+```bash
+arkai server start   # prints the URL; binds to 127.0.0.1 only, does not open a browser
+arkai gui workspace  # opens the default workspace in a browser
+```
+
+`arkai gui workspace` and `arkai gui session` require a running server;
+if several GUI servers are running, pass `--port` to select one. The
+GUI is a local convenience, not a multi-user service: it listens on
+loopback only and has no authentication. See the
+[GUI guide](docs/guides/gui.md) for workspaces, sessions, and
+configuration.
 
 ## Documentation
 
 - [User guides](docs/guides) — configuration, models, agents, sandboxing,
-  plugins, and RAG.
+  plugins, the GUI, and RAG.
 - [Design documents](docs/design) — architecture and implementation
   details, one feature per document.
 - [Contributing](CONTRIBUTING.md) - guidelines for contributing to the
