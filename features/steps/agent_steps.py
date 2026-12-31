@@ -81,6 +81,7 @@ def _run_agent_in_tty(
     strata_empty_model_list: bool = False,
     cloud_services: list | None = None,
     local_inference: bool = False,
+    force_sandbox: bool = False,
 ) -> None:
     """Run agent with a mocked TTY and capture output."""
     old_stdout = sys.stdout
@@ -163,6 +164,7 @@ def _run_agent_in_tty(
                 no_start_inference=no_start_inference,
                 cloud_services=cloud_services,
                 local_inference=local_inference,
+                force_sandbox=force_sandbox,
             )
         except SystemExit as e:
             context.exit_code = e.code if e.code else 1
@@ -850,6 +852,12 @@ def step_run_agent_no_sandbox_flag(context):
     _run_agent_in_tty(context, no_sandbox=True)
 
 
+@when('I run "arkai agent start" with "--force-sandbox" in a TTY')  # ty: ignore[call-non-callable]
+def step_run_agent_force_sandbox_flag(context):
+    """Run arkai agent start with --force-sandbox in a TTY."""
+    _run_agent_in_tty(context, force_sandbox=True)
+
+
 @when('I run "arkai agent start" in a TTY')  # ty: ignore[call-non-callable]
 def step_run_agent_tty(context):
     """Run arkai agent start in a TTY."""
@@ -962,6 +970,12 @@ def step_wtmcp_not_started(context):
 def step_agent_not_sandboxed(context):
     """Assert that the agent was launched without arapuca."""
     assert not context.sandbox_used, "Agent was launched in sandbox but should not have been"
+
+
+@then("the agent was sandboxed")  # ty: ignore[call-non-callable]
+def step_agent_sandboxed(context):
+    """Assert that the agent was launched under arapuca."""
+    assert context.sandbox_used, "Agent was launched without arapuca but should have been"
 
 
 @then("the sandbox command does not combine arapuca network flags")  # ty: ignore[call-non-callable]
