@@ -19,6 +19,21 @@ python -m pip install -e '.[dev,rag]'
 The RAG extra includes heavyweight embedding dependencies. If you do not
 need RAG, install `.[dev]` instead.
 
+JavaScript checks (formatting and linting of the frontend and Pi
+extension assets) require Node.js 20+ and npm. Install the pinned JS
+dev dependencies with:
+
+```bash
+npm ci
+```
+
+`./ci/check.sh` installs them automatically when they are missing.
+JavaScript formatting and linting are driven by npm scripts in
+`package.json` (Prettier and ESLint, configured in `.prettierrc.json`,
+`.prettierignore`, and `eslint.config.js`); vendored or minified files
+are excluded. The same commands are used by `ci/check.sh`, the
+pre-commit hooks, and the GitHub CI workflow.
+
 ## Tests and checks
 
 Run all configured checks before submitting a change:

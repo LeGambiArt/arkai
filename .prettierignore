@@ -1,0 +1,10 @@
+# Hand-written JS only; vendor bundles and build output are machine-generated.
+node_modules/
+.opencode/
+build/
+dist/
+.ci-venv/
+.venv/
+**/vendor/
+*.min.js
+package-lock.json

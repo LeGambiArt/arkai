@@ -18,14 +18,17 @@ PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 cd "$PROJECT_ROOT"
 
 # Tools each command needs; missing tools trigger a self-created virtualenv.
+# JS checks need Node.js (>= 20) and npm on PATH. When node_modules/ is absent
+# or stale, the npm dependencies pinned in package-lock.json are installed
+# automatically (npm ci).
 command_tools() {
     case "$1" in
-        format|lint) echo "ruff" ;;
+        format|lint) echo "ruff npm" ;;
         type) echo "ty" ;;
         unit) echo "python pytest coverage" ;;
         bdd) echo "python behave coverage" ;;
         coverage) echo "python coverage" ;;
-        *) echo "python ruff ty pytest behave coverage" ;;
+        *) echo "python ruff ty pytest behave coverage npm" ;;
     esac
 }
 
@@ -37,31 +40,51 @@ ensure_tools() {
         # Reuse a previously created environment.
         export PATH="${CI_VENV}/bin:${PATH}"
     fi
-    local missing=()
+    if [[ " $* " == *" npm "* ]] && ! command -v npm > /dev/null 2>&1
+    then
+        echo "Error: npm (Node.js) is required for JS checks but was not found on PATH." >&2
+        echo "Install Node.js >= 20 (https://nodejs.org/) and retry." >&2
+        exit 1
+    fi
+    local python_missing=()
     local tool
     for tool in "$@"
     do
-        command -v "$tool" > /dev/null 2>&1 || missing+=("$tool")
+        [ "$tool" = "npm" ] && continue
+        command -v "$tool" > /dev/null 2>&1 || python_missing+=("$tool")
     done
-    [ ${#missing[@]} -eq 0 ] && return 0
-
-    if [ ! -x "${CI_VENV}/bin/python" ]
+    if [ ${#python_missing[@]} -gt 0 ]
     then
-        echo "Missing tools: ${missing[*]}"
-        echo "Creating virtual environment in ${CI_VENV}..."
+        if [ ! -x "${CI_VENV}/bin/python" ]
+        then
+            echo "Missing tools: ${python_missing[*]}"
+            echo "Creating virtual environment in ${CI_VENV}..."
+            if command -v uv > /dev/null 2>&1
+            then
+                uv venv "$CI_VENV"
+            else
+                python3 -m venv "$CI_VENV"
+            fi
+            export PATH="${CI_VENV}/bin:${PATH}"
+        fi
         if command -v uv > /dev/null 2>&1
         then
-            uv venv "$CI_VENV"
+            uv pip install --python "${CI_VENV}/bin/python" -e "${PROJECT_ROOT}[dev]"
         else
-            python3 -m venv "$CI_VENV"
+            "${CI_VENV}/bin/pip" install -e "${PROJECT_ROOT}[dev]"
         fi
-        export PATH="${CI_VENV}/bin:${PATH}"
     fi
-    if command -v uv > /dev/null 2>&1
+    [[ " $* " == *" npm "* ]] && ensure_npm_tools
+    return 0
+}
+
+# Install the pinned JS dev dependencies (prettier, eslint) into node_modules/
+# when missing or outdated relative to package-lock.json.
+ensure_npm_tools() {
+    if [ ! -d "${PROJECT_ROOT}/node_modules" ] || [ "${PROJECT_ROOT}/package-lock.json" -nt "${PROJECT_ROOT}/node_modules/.package-lock.json" ]
     then
-        uv pip install --python "${CI_VENV}/bin/python" -e "${PROJECT_ROOT}[dev]"
-    else
-        "${CI_VENV}/bin/pip" install -e "${PROJECT_ROOT}[dev]"
+        echo "Installing JS dev dependencies with npm ci..."
+        (cd "${PROJECT_ROOT}" && npm ci --no-audit --no-fund)
     fi
 }
 
@@ -69,31 +92,41 @@ ensure_tools $(command_tools "${1:-all}")
 
 # Functions for each check
 check_format() {
+    local status=0
     if [[ $# -gt 0 ]]
     then
         [[ "$1" = "--fix" ]] && shift
         if [[ $# -gt 0 ]]
         then
             echo "Running ruff format with given arguments..."
-            ruff format "${@:-}" "${PROJECT_ROOT}"
+            ruff format "${@:-}" "${PROJECT_ROOT}" || status=$?
         else
             echo "Fixing code formatting with ruff..."
-            ruff format "${PROJECT_ROOT}"
+            ruff format "${PROJECT_ROOT}" || status=$?
+            echo "Fixing JS formatting with prettier..."
+            (cd "${PROJECT_ROOT}" && npm run format:fix) || status=$?
         fi
     else
         echo "Checking code formatting with ruff..."
-        ruff format --check "${PROJECT_ROOT}"
+        ruff format --check "${PROJECT_ROOT}" || status=$?
+        echo "Checking JS formatting with prettier..."
+        (cd "${PROJECT_ROOT}" && npm run format) || status=$?
     fi
+    return $status
 }
 
 check_lint() {
+    local status=0
     echo "Running linter (ruff check)..."
     if [[ $# -gt 0 ]]
     then
-        ruff check "${@:-}" "${PROJECT_ROOT}"
+        ruff check "${@:-}" "${PROJECT_ROOT}" || status=$?
     else
-        ruff check "${PROJECT_ROOT}"
+        ruff check "${PROJECT_ROOT}" || status=$?
     fi
+    echo "Running JS linter (eslint)..."
+    (cd "${PROJECT_ROOT}" && npm run lint) || status=$?
+    return $status
 }
 
 check_type() {

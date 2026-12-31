@@ -18,6 +18,20 @@ repos:
 
   - repo: local
     hooks:
+      - id: prettier
+        name: prettier (JS formatting)
+        entry: npm run format
+        language: system
+        types: [javascript]
+        pass_filenames: false
+
+      - id: eslint
+        name: eslint (JS linting)
+        entry: npm run lint
+        language: system
+        types: [javascript]
+        pass_filenames: false
+
       - id: ty-check
         name: ty type checker
         entry: ty check

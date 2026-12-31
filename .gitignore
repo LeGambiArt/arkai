@@ -42,3 +42,6 @@ inference.log
 /.arkai.session
 .omp
 uv.lock
+
+# JavaScript tooling (npm)
+node_modules/
