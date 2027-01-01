@@ -5,6 +5,22 @@ agent sessions. The GUI is served by a small HTTP server that ships with
 the `arkai` package; it binds to `127.0.0.1` only and is meant for use on
 your own machine.
 
+## Authorization
+
+Mutating requests — creating or closing sessions and prompt runs, writing
+configuration, driving terminal input, opening native file dialogs, warping
+the pointer — require a per-server-instance token, while read-only requests
+(sessions and workspace listings, event streams) stay open. `arkai server
+start` mints the token into an owner-readable file
+(`~/.local/state/arkai/server-<port>.token`), and the file's permissions
+are the trust boundary: any local process that can act with your
+privileges can read it, while another user or an unprivileged sandboxed
+process cannot. The `arkai gui` commands read the file and send it as the
+`X-Arkai-Token` header, and the URLs they open carry it once as a `#token=`
+fragment the page consumes into `sessionStorage` and scrubs from the
+address bar. A request without a valid token gets a 401; open the GUI with
+`arkai gui workspace` to get an authorized tab.
+
 ## Workspace
 
 The top bar shows the current workspace next to "Arkai GUI", followed by a monitor-with-plus icon button. Workspaces are URL-scoped views over the same local GUI server: each workspace is a named, filtered view of the session tiles. Identity is an opaque token minted at creation and carried in the `?workspace=<token>` URL parameter, not the name; the browser tab title and the top bar show only the display name. The default workspace is `Workspace`.

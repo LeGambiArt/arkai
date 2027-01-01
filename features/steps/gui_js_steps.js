@@ -103,6 +103,47 @@ When('I press Ctrl+Alt+T with the Settings dialog open', async function () {
   await flushAsync(10);
 });
 
+Given('the GUI page is loaded at a URL with auth token {string}', async function (token) {
+  await this.load({ url: `http://127.0.0.1:8765/?workspace=tok-default#token=${token}` });
+});
+
+When('the GUI renames the workspace to {string}', async function (name) {
+  this.document.getElementById('workspace-name').click();
+  await flushAsync(10);
+  const input = this.document.getElementById('workspace-input');
+  setNativeValue(input, name);
+  const form = this.document.getElementById('workspace-form');
+  form.dispatchEvent(new this.window.Event('submit', { bubbles: true, cancelable: true }));
+  await flushAsync(10);
+});
+
+function headerValue(request, name) {
+  const wanted = name.toLowerCase();
+  const found = Object.keys(request.headers).find((key) => key.toLowerCase() === wanted);
+  return found ? request.headers[found] : undefined;
+}
+
+Then('the workspace rename request carries the token header {string}', function (token) {
+  const rename = this.httpRequests.find((req) => req.method === 'PUT' && req.path === '/api/workspaces');
+  assert.ok(rename, 'workspace rename request exists');
+  assert.equal(headerValue(rename, 'X-Arkai-Token'), token);
+});
+
+Then('the workspace rename request carries no token header', function () {
+  const rename = this.httpRequests.find((req) => req.method === 'PUT' && req.path === '/api/workspaces');
+  assert.ok(rename, 'workspace rename request exists');
+  assert.equal(headerValue(rename, 'X-Arkai-Token'), undefined);
+});
+
+Then('the browser address bar contains no token fragment', function () {
+  assert.equal(this.window.location.hash, '');
+  assert.equal(this.window.location.href.includes('#token='), false);
+});
+
+Then('the token is stored in sessionStorage', function () {
+  assert.equal(this.window.sessionStorage.getItem('arkai-token'), 'tok-from-url');
+});
+
 Given('the GUI page is loaded with workspace {string} and token {string}', async function (name, token) {
   await this.load({ workspaceName: name, workspaceToken: token });
   assert.equal(

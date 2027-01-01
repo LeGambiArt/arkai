@@ -45,6 +45,20 @@ Feature: Arkai GUI workspaces command group
     Then the exit code is 0
     And the session was requested without sandbox
 
+  Scenario: GUI CLI requests carry the server auth token
+    Given the GUI server is running
+    And the directory "/Home/User/project" exists
+    When I run "arkai gui session --no-browser --workspace Workspace /Home/User/project"
+    Then the exit code is 0
+    And every request carried the server auth token
+
+  Scenario: Opened workspace URLs authorize the tab without printing the token
+    Given the GUI server is running
+    When I run "arkai gui workspace --no-browser"
+    Then the exit code is 0
+    And the printed URL contains a token fragment
+    And the printed URL does not contain the token in the query
+
   Scenario: Session CLI passes --force-sandbox to the server payload
     Given the GUI server is running
     And the directory "/Home/User/project" exists

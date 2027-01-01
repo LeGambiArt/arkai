@@ -58,7 +58,7 @@ export class GuiWorld extends World {
     this.markdownElement = null;
   }
 
-  async load({ workspaceName = 'Workspace', workspaceToken = 'tok-default', globalConfig, sessions } = {}) {
+  async load({ workspaceName = 'Workspace', workspaceToken = 'tok-default', globalConfig, sessions, url } = {}) {
     this.currentWorkspace = { name: workspaceName, token: workspaceToken };
     this.sessionFixtures = sessions ?? [];
     this.terminalSeq = 0;
@@ -70,7 +70,7 @@ export class GuiWorld extends World {
     const appSource = fs.readFileSync(appJsPath, 'utf8');
 
     this.dom = new JSDOM(html, {
-      url: 'http://127.0.0.1:8765/',
+      url: url || 'http://127.0.0.1:8765/',
       runScripts: 'dangerously',
       pretendToBeVisual: true,
       beforeParse: (window) => {
@@ -164,7 +164,13 @@ export class GuiWorld extends World {
         body = options.body;
       }
     }
-    this.httpRequests.push({ method, path, body });
+    const headers = {};
+    if (options.headers && typeof options.headers[Symbol.iterator] === 'function') {
+      for (const [name, value] of options.headers) headers[name] = value;
+    } else if (options.headers) {
+      Object.assign(headers, options.headers);
+    }
+    this.httpRequests.push({ method, path, body, headers });
 
     const jsonResponse = (status, payload) =>
       new Response(JSON.stringify(payload), {

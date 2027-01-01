@@ -72,6 +72,12 @@ DEFAULT_TIMEOUT = 5
 CREDENTIAL_TIMEOUT = (5, 120)  # (connect, read) seconds
 
 
+def _gui_auth_header(port: int) -> dict[str, str]:
+    """Return the auth header when this user can read the server's token."""
+    token = server._read_server_token(port)
+    return {"X-Arkai-Token": token} if token else {}
+
+
 def _gui_request(port: int, method: str, path: str, payload=None, timeout=DEFAULT_TIMEOUT):
     """Perform a JSON request against the local GUI server."""
     try:
@@ -79,6 +85,7 @@ def _gui_request(port: int, method: str, path: str, payload=None, timeout=DEFAUL
             method,
             f"http://127.0.0.1:{port}{path}",
             json=payload,
+            headers=_gui_auth_header(port),
             timeout=timeout,
         )
     except requests.RequestException as exc:
@@ -115,9 +122,16 @@ def _print_and_open(url: str, no_browser: bool) -> None:
             pass
 
 
-def _workspace_url(port: int, workspace: str) -> str:
+def _workspace_url(port: int, workspace: str, with_token: bool = False) -> str:
     base = server._server_url(port)
-    return f"{base}?workspace={urllib.parse.quote(workspace, safe='')}"
+    url = f"{base}?workspace={urllib.parse.quote(workspace, safe='')}"
+    if with_token:
+        token = server._read_server_token(port)
+        if token:
+            # The fragment never leaves the browser: it authorizes the tab
+            # and is scrubbed from the address bar on load.
+            url += f"#token={urllib.parse.quote(token, safe='')}"
+    return url
 
 
 def _format_session_count(count: int) -> str:
@@ -198,7 +212,7 @@ def cmd_gui_workspace(
     entry = result.get("workspace") if isinstance(result, dict) else None
     if not isinstance(entry, dict) or not isinstance(entry.get("token"), str):
         _die("invalid response from Arkai GUI server: missing workspace")
-    _print_and_open(_workspace_url(port, entry["token"]), no_browser)
+    _print_and_open(_workspace_url(port, entry["token"], with_token=True), no_browser)
 
 
 def _resolve_directory(directory: str) -> Path:
@@ -295,7 +309,7 @@ def cmd_gui_session(args: argparse.Namespace) -> None:
         payload["target"] = "cloud"
         payload["cloud_service"] = args.cloud
 
-    url = _workspace_url(port, workspace)
+    url = _workspace_url(port, workspace, with_token=True)
     try:
         _gui_request(port, "POST", "/api/sessions", payload, timeout=CREDENTIAL_TIMEOUT)
     except RuntimeError as exc:

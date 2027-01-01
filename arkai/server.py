@@ -21,6 +21,7 @@ import ipaddress
 import json
 import math
 import os
+import secrets
 import shutil
 import signal
 import struct
@@ -806,6 +807,28 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _authorized(self) -> bool:
+        """True when the request presents this server instance's token.
+
+        Mutating endpoints require the per-port token stored owner-only in
+        Arkai's state directory: the OS file boundary, which already protects
+        every other Arkai secret, decides which local processes may act with
+        the user's privileges. Read-only endpoints skip this check.
+        """
+        address = self.server.server_address
+        port = address[1] if isinstance(address, tuple) else 8765
+        expected = _read_server_token(port)
+        if expected is None:
+            return False
+        header = self.headers.get("X-Arkai-Token") or ""
+        match = header.removeprefix("Bearer ").strip()
+        return secrets.compare_digest(match, expected)
+
+    def _unauthorized(self):
+        return self._json(
+            401, {"error": "unauthorized: run 'arkai gui workspace' to open an authorized tab"}
+        )
+
     def _json(self, code, payload):
         body = json.dumps(payload).encode("utf-8")
         self.send_response(code)
@@ -885,6 +908,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._allowed():
             return self._forbidden()
+        if not self._authorized():
+            return self._unauthorized()
         path = self._path_only()
         parts = path.strip("/").split("/")
         if path == "/api/workspaces":
@@ -922,6 +947,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_PUT(self):
         if not self._allowed():
             return self._forbidden()
+        if not self._authorized():
+            return self._unauthorized()
         path = self._path_only()
         if path == "/api/global-config":
             return self._handle_global_config_put()
@@ -1474,8 +1501,33 @@ def server_log_path(port: int) -> str:
     return os.path.join(utils.get_pid_dir(), f"server-{port}.log")
 
 
+def server_token_path(port: int) -> str:
+    """Return path to the per-port auth token file for the GUI server."""
+    return os.path.join(utils.get_pid_dir(), f"server-{port}.token")
+
+
+def _write_server_token(port: int) -> str:
+    """Write a fresh owner-only token file; the file's permissions are the trust boundary."""
+    token = secrets.token_urlsafe(32)
+    path = server_token_path(port)
+    with open(path, "w", encoding="utf-8") as token_file:
+        token_file.write(token)
+    os.chmod(path, 0o600)
+    return token
+
+
+def _read_server_token(port: int) -> str | None:
+    """Return the token a client must present for mutating requests, if readable."""
+    try:
+        with open(server_token_path(port), encoding="utf-8") as token_file:
+            token = token_file.read().strip()
+    except OSError:
+        return None
+    return token or None
+
+
 def _write_server_files(port: int, pid: int) -> None:
-    """Write the server pid and state files (state file is owner-only)."""
+    """Write the server pid, state, and token files (state and token are owner-only)."""
     pid_path = server_pid_path(port)
     state_path = server_state_path(port)
     utils.write_pid(pid_path, pid)
@@ -1490,6 +1542,7 @@ def _write_server_files(port: int, pid: int) -> None:
         },
     )
     os.chmod(state_path, 0o600)
+    _write_server_token(port)
 
 
 def is_server_running(port: int) -> bool:
@@ -1612,7 +1665,7 @@ def cmd_server_start(port: int | None = None) -> None:
             proc.kill()
         except Exception:
             pass
-        for path in (pid_path, state_path):
+        for path in (pid_path, state_path, server_token_path(port)):
             if os.path.exists(path):
                 os.remove(path)
         utils.error(f"failed to write server state for port {port}: {e}")
@@ -1628,7 +1681,7 @@ def cmd_server_start(port: int | None = None) -> None:
             except Exception:
                 pass
         utils.wait_for_process_stop(proc.pid, timeout_secs=2.0)
-        for path in (pid_path, state_path):
+        for path in (pid_path, state_path, server_token_path(port)):
             if os.path.exists(path):
                 os.remove(path)
         utils.error(f"server failed to start; see {log_path}")
@@ -1654,10 +1707,11 @@ def cmd_server_stop(port: int | None = None) -> None:
 
     pid_path = server_pid_path(port)
     state_path = server_state_path(port)
+    token_path = server_token_path(port)
     pid = utils.read_pid(pid_path)
 
     if pid is None or not utils.is_process_running(pid):
-        for path in (pid_path, state_path):
+        for path in (pid_path, state_path, token_path):
             if os.path.exists(path):
                 os.remove(path)
         print(f"server not running on port {port}")
@@ -1685,7 +1739,7 @@ def cmd_server_stop(port: int | None = None) -> None:
             )
             sys.exit(1)
 
-    for path in (pid_path, state_path):
+    for path in (pid_path, state_path, token_path):
         if os.path.exists(path):
             os.remove(path)
     print("arkai server stopped")
@@ -2090,6 +2144,9 @@ def _serve(port: int) -> int:
     # Direct `python -m arkai.server` runs reach here without going through
     # `arkai server start`; resetting on boot covers every entry point.
     _reset_stale_workspaces()
+    # Fresh token on every boot: a restart invalidates anything a previous
+    # run may have leaked, and the CLI/browser read the file again anyway.
+    _write_server_token(port)
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     serve_thread = threading.Thread(

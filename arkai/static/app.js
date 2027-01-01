@@ -2,6 +2,53 @@
 'use strict';
 
 const params = new URLSearchParams(location.search);
+/* ---------- auth token (URL fragment -> sessionStorage; never sent in a URL) ---------- */
+// Mutating requests must present the per-instance token that `arkai gui
+// workspace`/`arkai gui session` append as #token=... The fragment never
+// reaches the server in a request URL; we consume it once, keep it in
+// sessionStorage (tab-scoped), and scrub the address bar.
+(function consumeAuthToken() {
+  const fragment = new URLSearchParams(location.hash.slice(1));
+  const token = fragment.get('token');
+  if (token) {
+    try {
+      sessionStorage.setItem('arkai-token', token);
+    } catch (_) {
+      /* storage unavailable; header simply won't be sent */
+    }
+    history.replaceState(null, '', location.pathname + location.search);
+  }
+})();
+
+const authToken = (() => {
+  try {
+    return sessionStorage.getItem('arkai-token') || '';
+  } catch (_) {
+    return '';
+  }
+})();
+
+function unauthorizedToast() {
+  showToast('Not authorized. Open the GUI with `arkai gui workspace` to get an authorized tab.', {
+    type: 'error',
+  });
+}
+// Wrap fetch so every mutating request carries the token header and a 401
+// surfaces one clear hint. GETs pass through untouched.
+const rawFetch = window.fetch.bind(window);
+window.fetch = function arkaiAuthorizedFetch(input, init) {
+  const method = ((init && init.method) || 'GET').toUpperCase();
+  if (method !== 'POST' && method !== 'PUT' && method !== 'DELETE') {
+    return rawFetch(input, init);
+  }
+  const headers = new Headers((init && init.headers) || undefined);
+  if (authToken && !headers.has('X-Arkai-Token')) headers.set('X-Arkai-Token', authToken);
+  const nextInit = Object.assign({}, init, { headers });
+  return rawFetch(input, nextInit).then((res) => {
+    if (res.status === 401) unauthorizedToast();
+    return res;
+  });
+};
 
 const tilesEl = document.getElementById('tiles');
 const connEl = document.getElementById('conn');

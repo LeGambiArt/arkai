@@ -70,6 +70,18 @@ Feature: Arkai GUI behavior (JavaScript)
     And the markdown output does not contain an "select" element
     And the markdown output does not contain an "textarea" element
 
+  Scenario: A token in the URL fragment authorizes the tab and is scrubbed
+    Given the GUI page is loaded at a URL with auth token "tok-from-url"
+    When the GUI renames the workspace to "Research"
+    Then the workspace rename request carries the token header "tok-from-url"
+    And the browser address bar contains no token fragment
+    And the token is stored in sessionStorage
+
+  Scenario: Without a token fragment mutating requests carry no token header
+    Given the GUI page is loaded with a global configuration where inference.port is 9000
+    When the GUI renames the workspace to "Research"
+    Then the workspace rename request carries no token header
+
   Scenario: Renaming the workspace updates the top bar
     Given the GUI page is loaded with workspace "Workspace" and token "tok-default"
     When I open the rename workspace dialog

@@ -65,6 +65,8 @@ def setup_open_mock(context):
             contents = "9998" if context.wtmcp_should_be_running else None
         if re.search(r"server-\d+\.pid", filepath) is not None:
             contents = str(context.server_pid) if context.server_should_be_running else None
+        if re.search(r"server-\d+\.token", filepath) is not None:
+            contents = getattr(context, "gui_token", None)
         if filepath == getattr(context, "test_doc_path", None) and hasattr(
             context, "test_doc_content"
         ):

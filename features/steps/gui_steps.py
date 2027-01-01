@@ -37,11 +37,13 @@ def step_gui_server_running(context):
     }
     context.existing_files.add(f"server-{context.server_port}.pid")
     context.existing_files.add(f"server-{context.server_port}.state")
+    context.existing_files.add(f"server-{context.server_port}.token")
+    context.gui_token = "bdd-token-123"
     context.http_calls = []
     context.browser_opened = []
 
     def fake_request(method, url, headers=None, json=None, timeout=None):
-        context.http_calls.append({"method": method, "url": url, "json": json})
+        context.http_calls.append({"method": method, "url": url, "json": json, "headers": headers})
 
         class Response:
             content = b"{}"
@@ -160,6 +162,28 @@ def step_session_requested_without_sandbox(context):
     session_calls = [c for c in context.http_calls if c["url"].endswith("/api/sessions")]
     assert session_calls, f"no session creation call in {context.http_calls}"
     assert session_calls[0]["json"].get("sandbox") is False
+
+
+@then("every request carried the server auth token")  # ty: ignore[call-non-callable]
+def step_requests_carried_auth_token(context):
+    assert context.http_calls, "no HTTP calls were made"
+    for call in context.http_calls:
+        headers = call.get("headers") or {}
+        assert headers.get("X-Arkai-Token") == context.gui_token, (
+            f"request to {call['url']} lacked the auth token header"
+        )
+
+
+@then("the printed URL contains a token fragment")  # ty: ignore[call-non-callable]
+def step_printed_url_has_token_fragment(context):
+    out = getattr(context, "stdout", "")
+    assert "#token=" in out, f"no token fragment in output: {out!r}"
+
+
+@then("the printed URL does not contain the token in the query")  # ty: ignore[call-non-callable]
+def step_printed_url_query_is_clean(context):
+    out = getattr(context, "stdout", "")
+    assert "?token=" not in out and "&token=" not in out, f"token leaked into query: {out!r}"
 
 
 @then("the session was requested with sandbox")  # ty: ignore[call-non-callable]

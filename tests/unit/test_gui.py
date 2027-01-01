@@ -38,6 +38,46 @@ def running_server(pid_dir, monkeypatch):
     return port
 
 
+def _write_gui_token(pid_dir, token: str = "tok-secret-123", port: int = 8765) -> str:
+    """Write a server token file the CLI can read, like `server start` does."""
+    with open(server.server_token_path(port), "w", encoding="utf-8") as handle:
+        handle.write(token)
+    return token
+
+
+def test_gui_request_sends_the_server_token_header(pid_dir, running_server, monkeypatch):
+    token = _write_gui_token(pid_dir)
+    sent = {}
+
+    def fake_request(method, url, headers=None, json=None, timeout=None):
+        sent["headers"] = headers
+        return _FakeResponse(200, {"workspaces": []})
+
+    monkeypatch.setattr(gui.requests, "request", fake_request)
+    gui._gui_request(running_server, "GET", "/api/workspaces")
+    assert sent["headers"].get("X-Arkai-Token") == token
+
+
+def test_gui_request_omits_the_header_without_a_token_file(pid_dir, running_server, monkeypatch):
+    sent = {}
+
+    def fake_request(method, url, headers=None, json=None, timeout=None):
+        sent["headers"] = headers
+        return _FakeResponse(200, {"workspaces": []})
+
+    monkeypatch.setattr(gui.requests, "request", fake_request)
+    gui._gui_request(running_server, "GET", "/api/workspaces")
+    assert "X-Arkai-Token" not in (sent["headers"] or {})
+
+
+def test_workspace_url_carries_token_fragment_only_on_request(pid_dir, running_server):
+    token = _write_gui_token(pid_dir)
+    plain = gui._workspace_url(running_server, "tok-default")
+    authorized = gui._workspace_url(running_server, "tok-default", with_token=True)
+    assert "#token=" not in plain
+    assert authorized.endswith(f"#token={token}")
+
+
 def _namespace(**overrides):
     defaults = {
         "directory": ".",

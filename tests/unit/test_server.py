@@ -1402,6 +1402,80 @@ def test_allowed_rejects_non_loopback_origin():
     assert handler._allowed() is False
 
 
+# ---------- mutating-request token gate ----------
+
+
+class _FakeServer:
+    def __init__(self, port: int):
+        self.server_address = ("127.0.0.1", port)
+
+
+def _authorized_handler(headers: dict | None, port: int = 8765):
+    handler = server.Handler.__new__(server.Handler)
+    responses = []
+
+    def _json(code, payload):
+        responses.append((code, payload))
+
+    handler._json = _json
+    handler._unauthorized = lambda: _json(401, {"error": "unauthorized"})
+    handler.headers = _headers_message(headers)
+    handler.server = _FakeServer(port)  # ty: ignore[invalid-assignment]
+    return handler, responses
+
+
+def _write_token(tmp_path, monkeypatch, port: int = 8765, token: str = "tok-abc123") -> str:
+    pid_dir = tmp_path / "pid"
+    pid_dir.mkdir(exist_ok=True)
+    monkeypatch.setattr(server.utils, "get_pid_dir", lambda: str(pid_dir))
+    path = server.server_token_path(port)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(token)
+    os.chmod(path, 0o600)
+    return token
+
+
+def test_authorized_accepts_matching_token(tmp_path, monkeypatch):
+    token = _write_token(tmp_path, monkeypatch)
+    handler, responses = _authorized_handler({"X-Arkai-Token": token})
+    assert handler._authorized() is True
+    assert responses == []
+
+
+def test_authorized_accepts_bearer_form(tmp_path, monkeypatch):
+    token = _write_token(tmp_path, monkeypatch)
+    handler, _ = _authorized_handler({"X-Arkai-Token": f"Bearer {token}"})
+    assert handler._authorized() is True
+
+
+def test_authorized_rejects_missing_or_wrong_token(tmp_path, monkeypatch):
+    _write_token(tmp_path, monkeypatch)
+    for headers in ({}, {"X-Arkai-Token": "wrong"}, {"X-Arkai-Token": ""}):
+        handler, _ = _authorized_handler(headers)
+        assert handler._authorized() is False
+
+
+def test_authorized_rejects_when_token_file_absent(tmp_path, monkeypatch):
+    pid_dir = tmp_path / "pid"
+    pid_dir.mkdir()
+    monkeypatch.setattr(server.utils, "get_pid_dir", lambda: str(pid_dir))
+    handler, _ = _authorized_handler({"X-Arkai-Token": "anything"})
+    assert handler._authorized() is False
+
+
+def test_write_server_files_writes_private_token(tmp_path, monkeypatch):
+    pid_dir = tmp_path / "pid"
+    pid_dir.mkdir()
+    monkeypatch.setattr(server.utils, "get_pid_dir", lambda: str(pid_dir))
+
+    server._write_server_files(8765, 12345)
+
+    token_path = server.server_token_path(8765)
+    assert os.stat(token_path).st_mode & 0o777 == 0o600
+    token = server._read_server_token(8765)
+    assert token and len(token) >= 32
+
+
 def _root_handler(query_path: str, headers: dict | None = None):
     handler = server.Handler.__new__(server.Handler)
     responses = []
