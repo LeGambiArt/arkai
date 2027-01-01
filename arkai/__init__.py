@@ -1,3 +1,3 @@
 """arkai: Local AI inference workflow management."""
 
-__version__ = "0.12.0"
+__version__ = "0.13.0"
