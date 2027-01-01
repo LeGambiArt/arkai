@@ -681,14 +681,30 @@ def anthropic_catalog_models() -> list[dict]:
                 entry["reasoning"] = True
             models.append(entry)
     if models:
-        try:
-            _ANTHROPIC_CATALOG_CACHE.parent.mkdir(parents=True, exist_ok=True)
-            _ANTHROPIC_CATALOG_CACHE.write_text(
-                json.dumps({"fetched_at": now, "models": models}), encoding="utf-8"
-            )
-        except OSError:
-            pass
+        _write_catalog_cache(models, now)
     return models
+
+
+def _write_catalog_cache(models: list[dict], now: float) -> None:
+    """Cache catalog metadata owner-only; a local tamper must not silently
+    rewrite what models the GUI offers. Failures are non-fatal — the catalog
+    is a cache, and the fetched list is already returned to the caller."""
+    try:
+        _ANTHROPIC_CATALOG_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, filename = tempfile.mkstemp(
+            prefix="anthropic-models-", suffix=".json", dir=_ANTHROPIC_CATALOG_CACHE.parent
+        )
+        temporary_path = Path(filename)
+        try:
+            os.fchmod(descriptor, 0o600)
+            with os.fdopen(descriptor, "w", encoding="utf-8") as cache_file:
+                json.dump({"fetched_at": now, "models": models}, cache_file)
+            os.replace(temporary_path, _ANTHROPIC_CATALOG_CACHE)
+        except BaseException:
+            temporary_path.unlink(missing_ok=True)
+            raise
+    except OSError:
+        pass
 
 
 def custom_cloud_environment(config: dict) -> dict[str, str]:

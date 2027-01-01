@@ -387,6 +387,31 @@ def test_accepts_plain_ipv6_base_url() -> None:
     assert normalized["providers"]["gateway"]["host"] == "[2001:db8::1]:443"
 
 
+def test_catalog_cache_is_written_owner_only(tmp_path, monkeypatch) -> None:
+    cache_path = tmp_path / "anthropic-models.json"
+    monkeypatch.setattr(cloud_provider, "_ANTHROPIC_CATALOG_CACHE", cache_path)
+
+    class FakeResponse:
+        status_code = 200
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"anthropic": {"models": {"claude-x": {"name": "Claude X"}}}}
+
+    import requests
+
+    monkeypatch.setattr(requests, "get", lambda url, timeout: FakeResponse())
+
+    models = cloud_provider.anthropic_catalog_models()
+
+    assert [m["id"] for m in models] == ["claude-x"]
+    assert cache_path.stat().st_mode & 0o777 == 0o600
+    payload = json.loads(cache_path.read_text(encoding="utf-8"))
+    assert payload["models"][0]["id"] == "claude-x"
+
+
 def test_shared_source_can_be_inherited_by_multiple_providers() -> None:
     config = cloud_provider.normalize_custom_cloud_config(
         {
