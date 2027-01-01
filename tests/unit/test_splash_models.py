@@ -52,6 +52,33 @@ def test_cache_overrides_are_absolute_and_read_only(home: Path, monkeypatch) -> 
     assert not (home / "other").exists()
 
 
+def test_environment_passes_only_whitelisted_variables(home: Path, monkeypatch) -> None:
+    """Foreign API keys never reach the child whose errors stream back to the GUI."""
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-secret")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-secret")
+    monkeypatch.setenv("GOOGLE_API_KEY", "google-secret")
+    monkeypatch.setenv("ARKAI_CUSTOM_API_KEY_gateway", "gateway-secret")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "aws-secret")
+    monkeypatch.setenv("HF_TOKEN", "hf-secret")
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    environment = model_splash.splash_environment({}, create=True)
+    for leaked in (
+        "sk-openai-secret",
+        "sk-ant-secret",
+        "google-secret",
+        "gateway-secret",
+        "aws-secret",
+    ):
+        assert leaked not in set(environment.values())
+    assert environment.get("OPENAI_API_KEY") is None
+    assert environment.get("ANTHROPIC_API_KEY") is None
+    assert environment.get("GOOGLE_API_KEY") is None
+    assert environment.get("ARKAI_CUSTOM_API_KEY_gateway") is None
+    assert environment.get("AWS_SECRET_ACCESS_KEY") is None
+    assert environment["HF_TOKEN"] == "hf-secret"
+    assert environment["PATH"] == "/usr/bin:/bin"
+
+
 def test_download_and_remove_use_configured_backend(home: Path, monkeypatch, capsys) -> None:
     """Native model management does not require --backend when Splash is configured."""
     cfg = {"inference": {"backend": "splash", "splash": {"hub_cache": str(home / "hub")}}}

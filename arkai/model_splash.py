@@ -106,13 +106,46 @@ def splash_model_id(reference: str) -> str:
     return native
 
 
+# The bridge and Splash's Python need PATH, HOME, locale, and certificate
+# settings to resolve their bundled executables, and proxy conventions to
+# reach Hugging Face. Everything else the parent environment
+# carries is deliberately withheld: the child is a separate process whose
+# error output flows back to the GUI and log files, and the redaction pass can
+# only scrub the secrets it knows about, so foreign API keys must never reach
+# the child in the first place.
+_ENV_PASSTHROUGH = (
+    "PATH",
+    "HOME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TMPDIR",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "http_proxy",
+    "https_proxy",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "no_proxy",
+    "NO_PROXY",
+    "ALL_PROXY",
+    # Hugging Face credentials for the download flow; also the only secrets
+    # the bridge-side redaction knows how to scrub from error messages.
+    "HF_TOKEN",
+    "HUGGING_FACE_HUB_TOKEN",
+    "SPLASH_API_KEY",
+)
+
+
 def splash_environment(cfg: dict, create: bool = False) -> dict[str, str]:
     """Return a child environment using the same caches for download and inference."""
     from arkai.model import get_models_dir
 
     options = splash_options(cfg)
     base = Path(get_models_dir()) / "splash"
-    environment = os.environ.copy()
+    environment = {name: value for name, value in os.environ.items() if name in _ENV_PASSTHROUGH}
     for setting, variable, directory in (
         ("hub_cache", "HF_HUB_CACHE", "hub"),
         ("weight_cache", "SPLASH_WEIGHT_CACHE", "weights"),
