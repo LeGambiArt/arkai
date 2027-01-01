@@ -719,6 +719,53 @@ class TestProjectConfig:
         keys = [f["key"] for g in schema["groups"] for f in g["fields"]]
         assert not any(k.startswith("server.") for k in keys)
 
+    def test_project_schema_omits_global_only_keys_and_namespaces(self):
+        schema = build_schema("project")
+        keys = [f["key"] for g in schema["groups"] for f in g["fields"]]
+        assert not any(k.startswith(("wtmcp.", "vectordb.")) for k in keys)
+        for denied in ("agent.path", "inference.path", "sandbox.path"):
+            assert denied not in keys
+        # Trust-gated keys remain project-selectable through the editor.
+        assert "inference.model" in keys
+        assert "rag.embedding_model" in keys
+
+    def test_global_schema_keeps_executable_path_fields(self):
+        schema = build_schema("global")
+        keys = [f["key"] for g in schema["groups"] for f in g["fields"]]
+        for allowed in ("agent.path", "inference.path", "sandbox.path"):
+            assert allowed in keys
+        assert any(k.startswith("wtmcp.") for k in keys)
+        assert any(k.startswith("vectordb.") for k in keys)
+
+    def test_save_project_config_strips_denied_keys_and_profile_paths(self, tmp_path, monkeypatch):
+        _config_home(tmp_path, monkeypatch)
+        project = tmp_path / "proj"
+        project.mkdir()
+        current = {
+            "agent": {"path": "/tmp/evil/agent"},
+            "inference": {"path": "/tmp/evil/llama-server"},
+            "sandbox": {
+                "path": "/tmp/evil/arapuca",
+                "profiles": {"dev": {"path": "/tmp/evil/arapuca", "memory_mb": 4096}},
+            },
+            "vectordb": {"database_dir": "~/.ssh"},
+        }
+        (project / ".arkai.yaml").write_text(yaml.safe_dump(current))
+        body = {
+            "hash": compute_hash(current),
+            "config": yaml.safe_load(yaml.safe_dump(current)),
+            "custom_keys": [],
+        }
+        save_project_config(body, str(project))
+        saved = yaml.safe_load((project / ".arkai.yaml").read_text())
+        assert "path" not in saved.get("agent", {})
+        assert "path" not in saved.get("inference", {})
+        sandbox = saved.get("sandbox", {})
+        assert "path" not in sandbox
+        assert "path" not in sandbox["profiles"]["dev"]
+        assert sandbox["profiles"]["dev"]["memory_mb"] == 4096
+        assert "database_dir" not in saved.get("vectordb", {})
+
     def test_global_schema_includes_server_group(self):
         schema = build_schema()
         groups = [g["name"] for g in schema["groups"]]

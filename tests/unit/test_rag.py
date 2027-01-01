@@ -335,6 +335,10 @@ def test_cached_embedding_model_load_is_quiet(tmp_path, capsys) -> None:
         patch.dict(sys.modules, {"sentence_transformers": transformer}),
         patch.object(rag.model, "get_models_dir", return_value=str(tmp_path)),
         patch.object(rag.utils, "warn") as warn,
+        patch(
+            "arkai.config.load_user_config",
+            return_value={"rag": {"embedding_model_allowlist": ["cached-model", "new-model"]}},
+        ),
     ):
         assert rag._load_embedding_model("cached-model", quiet=True) is sentinel
 
@@ -360,12 +364,40 @@ def test_embedding_model_warns_before_download_and_hides_library_output(tmp_path
     with (
         patch.dict(sys.modules, {"sentence_transformers": transformer}),
         patch.object(rag.model, "get_models_dir", return_value=str(tmp_path)),
+        patch(
+            "arkai.config.load_user_config",
+            return_value={"rag": {"embedding_model_allowlist": ["cached-model", "new-model"]}},
+        ),
     ):
         assert rag._load_embedding_model("new-model", quiet=True) is sentinel
 
     assert calls[0]["local_files_only"] is True
     assert "local_files_only" not in calls[1]
     assert capsys.readouterr() == ("", "")
+
+
+def test_embedding_model_guard_rejects_untrusted_models(tmp_path) -> None:
+    """Untrusted model names are refused before any library or download use."""
+    with patch("arkai.config.load_user_config", return_value={}):
+        with pytest.raises(RuntimeError, match="is not trusted") as exc_info:
+            rag._load_embedding_model("attacker/poisoned", quiet=True)
+    assert "rag.embedding_model_allowlist" in str(exc_info.value)
+
+
+def test_embedding_model_guard_allows_builtin_and_allowlisted(tmp_path) -> None:
+    sentinel = object()
+    transformer = types.ModuleType("sentence_transformers")
+    transformer.__dict__["SentenceTransformer"] = lambda *a, **k: sentinel
+    with (
+        patch.dict(sys.modules, {"sentence_transformers": transformer}),
+        patch.object(rag.model, "get_models_dir", return_value=str(tmp_path)),
+        patch(
+            "arkai.config.load_user_config",
+            return_value={"rag": {"embedding_model_allowlist": ["org/embedding"]}},
+        ),
+    ):
+        assert rag._load_embedding_model(quiet=True) is sentinel  # builtin default
+        assert rag._load_embedding_model("org/embedding", quiet=True) is sentinel
 
 
 def test_embedding_model_download_failure_keeps_warning_and_actionable_error(
@@ -381,6 +413,10 @@ def test_embedding_model_download_failure_keeps_warning_and_actionable_error(
     with (
         patch.dict(sys.modules, {"sentence_transformers": transformer}),
         patch.object(rag.model, "get_models_dir", return_value=str(tmp_path)),
+        patch(
+            "arkai.config.load_user_config",
+            return_value={"rag": {"embedding_model_allowlist": ["cached-model", "new-model"]}},
+        ),
     ):
         with pytest.raises(
             RuntimeError, match="Failed to load embedding model: download unavailable"

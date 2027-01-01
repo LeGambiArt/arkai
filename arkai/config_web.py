@@ -71,8 +71,13 @@ _EXTRA_MANAGED_KEYS = {"skills.directories"}
 
 def _is_global_only_key(dotted: str) -> bool:
     root = str(dotted).split(".", 1)[0]
-    return root in GLOBAL_ONLY_NAMESPACES or any(
+    if root in GLOBAL_ONLY_NAMESPACES or any(
         str(dotted).startswith(ns + ".") for ns in GLOBAL_ONLY_NAMESPACES
+    ):
+        return True
+    return any(
+        str(dotted) == key or str(dotted).startswith(key + ".")
+        for key in arkai_config.GLOBAL_ONLY_KEYS
     )
 
 
@@ -260,7 +265,12 @@ def build_schema(scope: str = "global") -> dict:
     for name, fields in config_editor.FIELD_GROUPS.items():
         if scope == "project" and _global_only_fields(fields):
             continue
-        groups.append({"name": name, "fields": [_field_json(field) for field in fields]})
+        project_fields = [
+            field for field in fields if scope != "project" or not _is_global_only_key(field.key)
+        ]
+        if not project_fields:
+            continue
+        groups.append({"name": name, "fields": [_field_json(field) for field in project_fields]})
     groups.append({"name": "Skills", "fields": [_skills_field_json()]})
     collections = [_collection_json(spec) for spec in COLLECTIONS]
     return {"groups": groups, "collections": collections}
@@ -791,9 +801,27 @@ def save_project_config(body: dict, project_dir: str) -> dict:
         )
 
     working = copy.deepcopy(config)
-    # Drop global-only namespaces outright: a project file may not carry them.
+    # Drop global-only namespaces and keys outright: a project file may not
+    # carry them. Sandbox profiles may not override their `path` either, and a
+    # project `vectordb.database_dir` must resolve inside the project.
     for namespace in GLOBAL_ONLY_NAMESPACES:
         nested_delete(working, namespace)
+    for key in arkai_config.GLOBAL_ONLY_KEYS:
+        nested_delete(working, key)
+    sandbox = working.get("sandbox")
+    profiles = sandbox.get("profiles") if isinstance(sandbox, dict) else None
+    if isinstance(profiles, dict):
+        for name, profile in profiles.items():
+            if isinstance(profile, dict):
+                profile.pop("path", None)
+    database_dir = (
+        working.get("vectordb", {}).get("database_dir")
+        if isinstance(working.get("vectordb"), dict)
+        else None
+    )
+    if not arkai_config._database_dir_in_project(database_dir, project_dir):
+        if isinstance(working.get("vectordb"), dict):
+            working["vectordb"].pop("database_dir", None)
     errors = _validate_managed_fields(working)
     errors.extend(_validate_collections(working))
     if errors:

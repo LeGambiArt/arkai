@@ -13,6 +13,7 @@ from typing import Any
 
 import yaml
 
+from arkai import config as arkai_config
 from arkai import utils
 from arkai.config import DEFAULTS, GLOBAL_ONLY_NAMESPACES, _strip_global_only
 from arkai.sandbox import _is_valid_profile_name
@@ -20,7 +21,12 @@ from arkai.sandbox import _is_valid_profile_name
 
 def _is_global_only_key(dotted: str) -> bool:
     root = str(dotted).split(".", 1)[0]
-    return root in GLOBAL_ONLY_NAMESPACES
+    if root in GLOBAL_ONLY_NAMESPACES:
+        return True
+    return any(
+        str(dotted) == key or str(dotted).startswith(key + ".")
+        for key in arkai_config.GLOBAL_ONLY_KEYS
+    )
 
 
 def _global_only_group(group: str) -> bool:
@@ -158,7 +164,6 @@ INFERENCE_PROFILE_MEMBERS: tuple[Field, ...] = tuple(
 )
 
 SANDBOX_PROFILE_MEMBERS: tuple[Field, ...] = (
-    _member("path", "str"),
     _member("memory_mb", "int", minimum=1),
     _member("cpus", "int", minimum=1),
     _member("pids", "int", minimum=1),

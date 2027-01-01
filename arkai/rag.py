@@ -515,6 +515,21 @@ def _load_embedding_model(
     Returns:
         Loaded SentenceTransformer model instance
     """
+    if model_name is None:
+        model_name = "all-MiniLM-L6-v2"
+
+    from arkai import config as arkai_config
+
+    user_config = arkai_config.load_user_config()
+    allowlist_key = arkai_config.TRUST_GATED_KEYS["rag.embedding_model"]
+    if not arkai_config.is_model_value_allowed(
+        user_config, allowlist_key, model_name, arkai_config.BUILTIN_EMBEDDING_MODELS
+    ):
+        raise RuntimeError(
+            f"Embedding model '{model_name}' is not trusted; allow it by adding it to "
+            f"{allowlist_key} in the user config"
+        )
+
     with _suppress_embedding_output(quiet):
         try:
             from sentence_transformers import SentenceTransformer
@@ -523,9 +538,6 @@ def _load_embedding_model(
                 "sentence-transformers is required for embeddings. "
                 "Install with: pip install sentence-transformers"
             )
-
-    if model_name is None:
-        model_name = "all-MiniLM-L6-v2"
 
     embeddings_dir = os.path.join(model.get_models_dir(), "embeddings")
     os.makedirs(embeddings_dir, exist_ok=True)

@@ -202,7 +202,7 @@ def _profile_exists(cfg: dict, name: str) -> bool:
 
 def cmd_sandbox_list() -> None:
     """List all sandbox profiles with basic info."""
-    cfg = config_module.load_config()
+    cfg = config_module.load_user_config()
 
     print("\n=== Sandbox Profiles ===\n")
 
@@ -238,7 +238,7 @@ def cmd_sandbox_show(profile_name: str) -> None:
     Raises:
         RuntimeError: If profile not found
     """
-    cfg = config_module.load_config()
+    cfg = config_module.load_user_config()
 
     print()
 
@@ -315,7 +315,7 @@ def cmd_sandbox_create(
         utils.error(f"Invalid profile name '{name}': must be alphanumeric + underscore")
         sys.exit(1)
 
-    cfg = config_module.load_config()
+    cfg = config_module.load_user_config()
 
     if _profile_exists(cfg, name):
         utils.error(f"Profile '{name}' already exists")
@@ -381,7 +381,7 @@ def cmd_sandbox_delete(name: str) -> None:
     Raises:
         RuntimeError: If profile not found
     """
-    cfg = config_module.load_config()
+    cfg = config_module.load_user_config()
 
     if not _profile_exists(cfg, name):
         utils.error(f"Profile '{name}' not found")
@@ -413,7 +413,7 @@ def cmd_sandbox_set_default(name: str) -> None:
     Raises:
         RuntimeError: If profile not found
     """
-    cfg = config_module.load_config()
+    cfg = config_module.load_user_config()
 
     if not _profile_exists(cfg, name):
         utils.error(f"Profile '{name}' not found")
@@ -454,7 +454,7 @@ def cmd_sandbox_active(profile_name: str | None) -> None:
     Raises:
         RuntimeError: If profile not found
     """
-    cfg = config_module.load_config()
+    cfg = config_module.load_user_config()
 
     # Allow clearing the active profile with empty string or "none"
     if profile_name is None or profile_name == "" or profile_name.lower() == "none":

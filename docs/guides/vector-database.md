@@ -47,6 +47,13 @@ vectordb:
   database_dir: null   # override the data directory
 ```
 
+The `vectordb` namespace is global-only: it is read from the user
+configuration file (`~/.config/arkai/arkai.yaml`) and a project
+`.arkai.yaml` cannot change it. One exception: a project may set
+`vectordb.database_dir` when the path resolves inside the project
+directory; a `database_dir` outside the project is ignored with a
+warning.
+
 - `vendor` selects the database. Qdrant collections are created with the
   embedding dimension of the configured `rag.embedding_model`
   (all-MiniLM-L6-v2, 384 dimensions, by default); ingesting into a

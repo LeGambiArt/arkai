@@ -44,9 +44,15 @@ budgeting is approximate, not a strict model-token guarantee. See `arkai
 rag --help` for exact options.
 
 RAG ingestion uses the configured `rag.embedding_model` for both
-ingestion and queries. A question with no retrieved passages does not
-send a request to the inference server. For smaller context-window
-models, reduce the output budget or context budget explicitly.
+ingestion and queries. The embedding model is trust-gated: a project
+`.arkai.yaml` may select a model only when the value is trusted (in
+`rag.embedding_model_allowlist` in the user configuration file, equal to
+the user configuration's own model, or a built-in default such as
+`all-MiniLM-L6-v2`); the first interactive selection of an unknown model
+asks whether to trust it permanently. Untrusted models are refused before
+any download. A question with no retrieved passages does not send a
+request to the inference server. For smaller context-window models,
+reduce the output budget or context budget explicitly.
 
 The RAG and vector database commands are still marked as not fully
 functional in the implementation. Consult the [RAG

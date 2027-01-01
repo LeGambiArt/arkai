@@ -9,6 +9,7 @@ from arkai.config_editor import (
     _MISSING,
     ALL_FIELDS,
     COLLECTIONS,
+    SANDBOX_PROFILE_MEMBERS,
     Field,
     _dynamic_choices,
     _layer_source,
@@ -345,6 +346,22 @@ class TestCustomKeys:
         state = _make_state(project={"inference": {"port": 9000}})
         assert validate_custom_key("server.extra", allow_global_only=state.global_only) is not None
         assert validate_custom_key("plugin.extra", allow_global_only=state.global_only) is None
+
+    def test_project_mode_rejects_denied_key_custom_keys(self):
+        """Executable-path keys cannot be re-added as project custom keys."""
+        state = _make_state(project={"sandbox": {"memory_mb": 2048}})
+        for denied in (
+            "agent.path",
+            "inference.path",
+            "inference.splash.python_path",
+            "sandbox.path",
+        ):
+            assert validate_custom_key(denied, allow_global_only=state.global_only) is not None
+        assert validate_custom_key("sandbox.volume", allow_global_only=state.global_only) is None
+
+    def test_sandbox_profile_members_have_no_path(self):
+        """The profile modal never offers the global-only `path` member."""
+        assert all(member.key != "path" for member in SANDBOX_PROFILE_MEMBERS)
 
     def test_project_mode_custom_key_error_message(self):
         assert validate_custom_key("server", allow_global_only=False) == (

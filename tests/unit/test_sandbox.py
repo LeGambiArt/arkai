@@ -233,7 +233,7 @@ class TestListCommand:
             }
         }
 
-        with patch("arkai.config.load_config", return_value=cfg):
+        with patch("arkai.config.load_user_config", return_value=cfg):
             sandbox.cmd_sandbox_list()
 
         captured = capsys.readouterr()
@@ -270,7 +270,7 @@ class TestListCommand:
             }
         }
 
-        with patch("arkai.config.load_config", return_value=cfg):
+        with patch("arkai.config.load_user_config", return_value=cfg):
             sandbox.cmd_sandbox_list()
 
         captured = capsys.readouterr()
@@ -434,7 +434,7 @@ class TestShowCommand:
             }
         }
 
-        with patch("arkai.config.load_config", return_value=cfg):
+        with patch("arkai.config.load_user_config", return_value=cfg):
             sandbox.cmd_sandbox_show("default")
 
         captured = capsys.readouterr()
@@ -466,7 +466,7 @@ class TestShowCommand:
             }
         }
 
-        with patch("arkai.config.load_config", return_value=cfg):
+        with patch("arkai.config.load_user_config", return_value=cfg):
             sandbox.cmd_sandbox_show("active")
 
         captured = capsys.readouterr()
@@ -490,7 +490,7 @@ class TestShowCommand:
             }
         }
 
-        with patch("arkai.config.load_config", return_value=cfg):
+        with patch("arkai.config.load_user_config", return_value=cfg):
             sandbox.cmd_sandbox_show("active")
 
         captured = capsys.readouterr()
@@ -519,7 +519,7 @@ class TestShowCommand:
             }
         }
 
-        with patch("arkai.config.load_config", return_value=cfg):
+        with patch("arkai.config.load_user_config", return_value=cfg):
             sandbox.cmd_sandbox_show("minimal")
 
         captured = capsys.readouterr()
@@ -546,7 +546,7 @@ class TestCreateCommand:
         }
 
         with (
-            patch("arkai.config.load_config", return_value=cfg),
+            patch("arkai.config.load_user_config", return_value=cfg),
             patch("arkai.utils.save_yaml") as mock_save,
             patch("arkai.utils.get_config_home", return_value="/tmp"),
         ):
@@ -585,7 +585,7 @@ class TestCreateCommand:
         }
 
         with (
-            patch("arkai.config.load_config", return_value=cfg),
+            patch("arkai.config.load_user_config", return_value=cfg),
             patch("arkai.utils.save_yaml") as mock_save,
             patch("arkai.utils.get_config_home", return_value="/tmp"),
         ):
@@ -604,7 +604,7 @@ class TestCreateCommand:
         """Should reject invalid profile name."""
         cfg = {"sandbox": {"profiles": {}}}
 
-        with patch("arkai.config.load_config", return_value=cfg):
+        with patch("arkai.config.load_user_config", return_value=cfg):
             with pytest.raises(SystemExit):
                 sandbox.cmd_sandbox_create("invalid-name")
 
@@ -612,7 +612,7 @@ class TestCreateCommand:
         """Should reject reserved names."""
         cfg = {"sandbox": {"profiles": {}}}
 
-        with patch("arkai.config.load_config", return_value=cfg):
+        with patch("arkai.config.load_user_config", return_value=cfg):
             with pytest.raises(SystemExit):
                 sandbox.cmd_sandbox_create("default")
 
@@ -620,7 +620,7 @@ class TestCreateCommand:
         """Should reject duplicate profile name."""
         cfg = {"sandbox": {"profiles": {"existing": {}}}}
 
-        with patch("arkai.config.load_config", return_value=cfg):
+        with patch("arkai.config.load_user_config", return_value=cfg):
             with pytest.raises(SystemExit):
                 sandbox.cmd_sandbox_create("existing")
 
@@ -628,9 +628,31 @@ class TestCreateCommand:
         """Should fail if base profile does not exist."""
         cfg = {"sandbox": {"profiles": {}}}
 
-        with patch("arkai.config.load_config", return_value=cfg):
+        with patch("arkai.config.load_user_config", return_value=cfg):
             with pytest.raises(SystemExit):
                 sandbox.cmd_sandbox_create("new", from_profile="nonexistent")
+
+    def test_create_does_not_launder_project_profiles(self, capsys: pytest.CaptureFixture) -> None:
+        """Global-file writes see only user-layer profiles, never project ones.
+
+        Regression guard: cmd_sandbox_create previously loaded the merged
+        config, so a project .arkai.yaml profile could be copied into the
+        user config file.
+        """
+        user_cfg = {"sandbox": {"profiles": {"userprof": {"memory_mb": 4096}}}}
+
+        with (
+            patch("arkai.config.load_user_config", return_value=user_cfg),
+            patch("arkai.utils.save_yaml") as mock_save,
+            patch("arkai.utils.get_config_home", return_value="/tmp"),
+        ):
+            sandbox.cmd_sandbox_create("fresh")
+
+        mock_save.assert_called_once()
+        saved_cfg = mock_save.call_args[0][1]
+        assert "fresh" in saved_cfg["sandbox"]["profiles"]
+        assert "userprof" in saved_cfg["sandbox"]["profiles"]
+        assert "projprof" not in saved_cfg["sandbox"]["profiles"]
 
 
 class TestDeleteCommand:
@@ -661,7 +683,7 @@ class TestDeleteCommand:
         }
 
         with (
-            patch("arkai.config.load_config", return_value=cfg),
+            patch("arkai.config.load_user_config", return_value=cfg),
             patch("arkai.utils.save_yaml") as mock_save,
             patch("arkai.utils.get_config_home", return_value="/tmp"),
         ):
@@ -693,7 +715,7 @@ class TestDeleteCommand:
         }
 
         with (
-            patch("arkai.config.load_config", return_value=cfg),
+            patch("arkai.config.load_user_config", return_value=cfg),
             patch("arkai.utils.save_yaml") as mock_save,
             patch("arkai.utils.get_config_home", return_value="/tmp"),
         ):
@@ -706,7 +728,7 @@ class TestDeleteCommand:
         """Should fail to delete non-existent profile."""
         cfg = {"sandbox": {"profiles": {}}}
 
-        with patch("arkai.config.load_config", return_value=cfg):
+        with patch("arkai.config.load_user_config", return_value=cfg):
             with pytest.raises(SystemExit):
                 sandbox.cmd_sandbox_delete("nonexistent")
 
@@ -737,7 +759,7 @@ class TestSetDefaultCommand:
         }
 
         with (
-            patch("arkai.config.load_config", return_value=cfg),
+            patch("arkai.config.load_user_config", return_value=cfg),
             patch("arkai.utils.save_yaml") as mock_save,
             patch("arkai.utils.get_config_home", return_value="/tmp"),
         ):
@@ -758,7 +780,7 @@ class TestSetDefaultCommand:
         """Should fail if profile does not exist."""
         cfg = {"sandbox": {"profiles": {}}}
 
-        with patch("arkai.config.load_config", return_value=cfg):
+        with patch("arkai.config.load_user_config", return_value=cfg):
             with pytest.raises(SystemExit):
                 sandbox.cmd_sandbox_set_default("nonexistent")
 
@@ -784,7 +806,7 @@ class TestActiveCommand:
         }
 
         with (
-            patch("arkai.config.load_config", return_value=cfg),
+            patch("arkai.config.load_user_config", return_value=cfg),
             patch("arkai.utils.save_yaml") as mock_save,
             patch("arkai.utils.get_config_home", return_value="/tmp"),
         ):
@@ -814,7 +836,7 @@ class TestActiveCommand:
         }
 
         with (
-            patch("arkai.config.load_config", return_value=cfg),
+            patch("arkai.config.load_user_config", return_value=cfg),
             patch("arkai.utils.save_yaml") as mock_save,
             patch("arkai.utils.get_config_home", return_value="/tmp"),
         ):
@@ -844,7 +866,7 @@ class TestActiveCommand:
         }
 
         with (
-            patch("arkai.config.load_config", return_value=cfg),
+            patch("arkai.config.load_user_config", return_value=cfg),
             patch("arkai.utils.save_yaml") as mock_save,
             patch("arkai.utils.get_config_home", return_value="/tmp"),
         ):
@@ -857,7 +879,7 @@ class TestActiveCommand:
         """Should fail if profile does not exist."""
         cfg = {"sandbox": {"profiles": {}}}
 
-        with patch("arkai.config.load_config", return_value=cfg):
+        with patch("arkai.config.load_user_config", return_value=cfg):
             with pytest.raises(SystemExit):
                 sandbox.cmd_sandbox_active("nonexistent")
 
