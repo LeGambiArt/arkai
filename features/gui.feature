@@ -10,8 +10,8 @@ Feature: Arkai GUI workspaces command group
     And the workspace "Workspace" has 1 running sessions
     When I run "arkai gui list"
     Then the exit code is 0
-    And the output contains "Workspace (1 session)"
-    And the output contains "Research (4 sessions)"
+    And the output contains "Workspace (1 session) http://127.0.0.1:9995/?workspace=tok-default"
+    And the output contains "Research (4 sessions) http://127.0.0.1:9995/?workspace=tok-research"
 
   Scenario: Open a named workspace without opening a browser
     Given the GUI server is running

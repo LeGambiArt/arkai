@@ -138,13 +138,28 @@ _WS_DEFAULT = {
 def test_gui_list_prints_names_with_running_session_counts(running_server, monkeypatch, capsys):
     _fake_workspace_server(monkeypatch, [_WS_DEFAULT, _WS_RESEARCH])
     gui.cmd_gui_list()
-    assert capsys.readouterr().out == "Workspace (0 sessions)\nResearch (4 sessions)\n"
+    assert capsys.readouterr().out == (
+        f"Workspace (0 sessions) http://127.0.0.1:{running_server}/?workspace=tok-default\n"
+        f"Research (4 sessions) http://127.0.0.1:{running_server}/?workspace=tok-research\n"
+    )
 
 
 def test_gui_list_uses_singular_for_one_session(running_server, monkeypatch, capsys):
     _fake_workspace_server(monkeypatch, [dict(_WS_RESEARCH, sessions=1)])
     gui.cmd_gui_list()
-    assert capsys.readouterr().out == "Research (1 session)\n"
+    assert capsys.readouterr().out == (
+        f"Research (1 session) http://127.0.0.1:{running_server}/?workspace=tok-research\n"
+    )
+
+
+def test_gui_list_wraps_url_in_osc8_hyperlink_on_a_tty(running_server, monkeypatch, capsys):
+    _fake_workspace_server(monkeypatch, [_WS_RESEARCH])
+    monkeypatch.setattr(gui.sys.stdout, "isatty", lambda: True)
+    gui.cmd_gui_list()
+    url = f"http://127.0.0.1:{running_server}/?workspace=tok-research"
+    assert capsys.readouterr().out == (
+        f"Research (4 sessions) \033]8;;{url}\a\033[96m{url}\033[0m\033]8;;\a\n"
+    )
 
 
 def test_gui_list_without_server_falls_back_to_local_registry(pid_dir, monkeypatch, capsys):
@@ -152,7 +167,23 @@ def test_gui_list_without_server_falls_back_to_local_registry(pid_dir, monkeypat
     workspaces.ensure_workspace("Research")
     gui.cmd_gui_list()
     out = capsys.readouterr().out
-    assert out == "Workspace (0 sessions)\nResearch (0 sessions)\n"
+    default_ws = workspaces.find_workspace_by_name("Workspace")
+    research_ws = workspaces.find_workspace_by_name("Research")
+    assert default_ws is not None and research_ws is not None
+    assert out == (
+        f"Workspace (0 sessions) http://127.0.0.1:8765/?workspace={default_ws['token']}\n"
+        f"Research (0 sessions) http://127.0.0.1:8765/?workspace={research_ws['token']}\n"
+    )
+
+
+def test_gui_list_without_server_uses_configured_port(pid_dir, monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(server, "_get_running_instances", lambda: [])
+    config_home = tmp_path / "user-config"
+    (config_home / "arkai.yaml").write_text("server:\n  port: 9911\n", encoding="utf-8")
+    workspaces.ensure_workspace("Research")
+    gui.cmd_gui_list()
+    out = capsys.readouterr().out
+    assert "http://127.0.0.1:9911/?workspace=" in out
 
 
 def test_gui_list_registry_failure_exits_1(pid_dir, capsys):

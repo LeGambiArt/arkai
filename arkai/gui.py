@@ -1,11 +1,11 @@
 """Arkai GUI workspaces: open the browser GUI in named workspaces.
 
 Workspaces are persistent, token-identified views over the local GUI server
-(``?workspace=<id>``). The opaque id — not the name — is the workspace's
+(``?workspace=<token>``). The opaque id — not the name — is the workspace's
 identity, so renaming a workspace never orphans its sessions or open tabs.
-`arkai gui list` reads the local registry; `arkai gui workspace` and
-`arkai gui session` talk to a running GUI server started with
-`arkai server start`.
+`arkai gui list` queries the local registry or a running GUI server started
+with `arkai server start`; `arkai gui workspace` and `arkai gui session` talk
+to the running server.
 """
 
 import argparse
@@ -42,6 +42,27 @@ def _gui_server_instance(port: int | None) -> int:
         ports = ", ".join(str(p) for p in running)
         _die(f"multiple GUI servers are running on ports {ports}. Specify --port to select one")
     return running[0]
+
+
+_DEFAULT_GUI_PORT = 8765
+
+
+def _default_gui_port() -> int:
+    """Return the port a `arkai server start` without --port would bind."""
+    default = arkai_config.DEFAULTS.get("server", {}).get("port", _DEFAULT_GUI_PORT)
+    if not isinstance(default, int) or isinstance(default, bool):
+        default = _DEFAULT_GUI_PORT
+    try:
+        cfg = arkai_config.load_config(project_dir=None)
+    except Exception:
+        return default
+    try:
+        port = arkai_config.get_config_value(cfg, "server.port", default)
+    except Exception:
+        return default
+    if isinstance(port, bool) or not isinstance(port, int) or not 1024 <= port <= 65535:
+        return default
+    return port
 
 
 # Default timeout for GUI requests. Session/prompt creation may legitimately
@@ -103,45 +124,59 @@ def _format_session_count(count: int) -> str:
     return f"{count} session" if count == 1 else f"{count} sessions"
 
 
-def _format_workspace_line(entry: dict) -> str:
-    return f"{entry['name']} ({_format_session_count(entry.get('sessions', 0))})"
+_BRIGHT_CYAN = "\033[96m"
+_RESET = "\033[0m"
+
+
+def _terminal_hyperlink(url: str) -> str:
+    """Make `url` clickable (OSC 8) and bright cyan on terminals."""
+    if not sys.stdout.isatty():
+        return url
+    return f"\033]8;;{url}\a{_BRIGHT_CYAN}{url}{_RESET}\033]8;;\a"
+
+
+def _format_workspace_line(entry: dict, port: int | None = None) -> str:
+    line = f"{entry['name']} ({_format_session_count(entry.get('sessions', 0))})"
+    token = entry.get("token")
+    if port is not None and isinstance(token, str) and token:
+        line = f"{line} {_terminal_hyperlink(_workspace_url(port, token))}"
+    return line
 
 
 def _list_workspaces_with_counts(port: int | None):
-    """Return workspace entries with running-session counts, or None if the server is unavailable.
+    """Return (entries, url_port): workspace entries with running-session counts.
 
     With a server running, returns the server's view (name, token, running
-    session count). Without one, returns the local registry view with counts
-    of 0 — but only when the registry can be read, otherwise prints an error
+    session count) and the server's port. Without one, returns the local
+    registry view with counts of 0 and the port `arkai server start` would
+    bind — but only when the registry can be read, otherwise prints an error
     and exits 1.
     """
-    try:
-        selected = _gui_server_instance(port)
-    except SystemExit:
-        if port is not None:
-            raise
-        selected = None
-    if selected is None:
+    # No server running: list the local registry with counts of 0. (Explicit
+    # --port and multiple-running-server cases go through `_gui_server_instance`,
+    # which treats them as errors.)
+    if port is None and not server._get_running_instances():
         try:
             entries = workspaces.list_workspaces()
         except RuntimeError as exc:
             _die(str(exc))
-        return [dict(entry, sessions=0) for entry in entries]
+        return [dict(entry, sessions=0) for entry in entries], _default_gui_port()
+    selected = _gui_server_instance(port)
 
     data = _gui_request(selected, "GET", "/api/workspaces")
     if not isinstance(data, dict) or not isinstance(data.get("workspaces"), list):
         raise RuntimeError("invalid response from Arkai GUI server: missing 'workspaces'")
-    return data["workspaces"]
+    return data["workspaces"], selected
 
 
 def cmd_gui_list(port: int | None = None) -> None:
-    """List known workspaces with their running session counts."""
+    """List known workspaces with their running session counts and workspace URLs."""
     try:
-        entries = _list_workspaces_with_counts(port)
+        entries, url_port = _list_workspaces_with_counts(port)
     except RuntimeError as exc:
         _die(str(exc))
     for entry in entries:
-        print(_format_workspace_line(entry))
+        print(_format_workspace_line(entry, url_port))
 
 
 def cmd_gui_workspace(
@@ -182,7 +217,7 @@ def _effective_agent(directory: Path) -> str:
 
 
 def _resolve_workspace_token(workspace_name: str, port: int) -> str:
-    entries = _list_workspaces_with_counts(port)
+    entries, _ = _list_workspaces_with_counts(port)
     entry = next((e for e in entries if e["name"] == workspace_name), None)
     if entry is not None:
         return entry["token"]
@@ -197,7 +232,7 @@ def _resolve_workspace_token(workspace_name: str, port: int) -> str:
         return entry["token"]
     lines = [f"workspace not found: {workspace_name}", "available workspaces:"]
     if entries:
-        lines.extend(f"  {_format_workspace_line(e)}" for e in entries)
+        lines.extend(f"  {_format_workspace_line(e, port)}" for e in entries)
     else:
         lines.append("  (none)")
     _die("\n".join(lines))

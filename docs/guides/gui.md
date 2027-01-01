@@ -19,7 +19,7 @@ The session tiles are held in memory and are never restored across restarts, so 
 
 ```bash
 arkai server start                 # does not open a browser
-arkai gui list                     # one per line: "Name (N sessions)"
+arkai gui list                     # one per line: "Name (N sessions) URL"
 arkai gui workspace                # open the default workspace
 arkai gui workspace Research       # open or create Research
 arkai gui workspace Research --no-browser
@@ -29,7 +29,7 @@ arkai gui session --workspace Research --agent pi --model foo \
     --local .
 ```
 
-`arkai gui list` queries the running GUI server for the workspace registry and its running-session counts, printing one line per workspace: `Name (N sessions)` (`1 session` in the singular). If the server is stopped it falls back to the local registry and prints zero counts. A malformed registry is an error, not an empty list.
+`arkai gui list` queries the running GUI server for the workspace registry and its running-session counts, printing one line per workspace: `Name (N sessions) <url>` (`1 session` in the singular). The URL points at the workspace in the GUI (`http://127.0.0.1:<port>/?workspace=<token>`) and is printed in bright cyan as a clickable OSC 8 hyperlink on terminals that support them; it is plain when output is piped. If the server is stopped it falls back to the local registry, prints zero counts, and the URL uses the port a `arkai server start` without `--port` would bind (`server.port` in the global configuration, default 8765). A malformed registry is an error, not an empty list.
 
 `arkai gui workspace [NAME]` (default `Workspace`) and `arkai gui session [DIRECTORY]` (default: the current directory) talk to a running GUI server. They require `arkai server start` to have been run first; if none is running they fail with a hint. If several GUI servers are running, `--port` is required to select one. Both commands print the `Arkai GUI: <url>` line and open a browser tab by default; `--no-browser` prints the URL instead.
 
