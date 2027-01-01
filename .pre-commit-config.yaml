@@ -13,7 +13,7 @@ repos:
       - id: end-of-file-fixer
       - id: check-added-large-files
         args: [--maxkb=100]
-        exclude: '^arkai/static/vendor/(markdown-it|highlight)\.min\.js$'
+        exclude: '^arkai/static/vendor/(markdown-it\.min\.js|highlight\.min\.js|xterm\.js|addon-fit\.js)$'
       - id: check-merge-conflict
 
   - repo: local

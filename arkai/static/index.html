@@ -10,26 +10,10 @@
 <link rel="icon" type="image/x-icon" href="/static/favicon.ico" sizes="16x16 32x32 48x48">
 <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png">
 <link rel="mask-icon" href="/static/mask-icon.svg" color="#3f2410">
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.min.css">
+<link rel="stylesheet" href="/static/vendor/xterm.css">
 <link rel="stylesheet" href="/static/vendor/github.min.css" id="hljs-light" disabled>
 <link rel="stylesheet" href="/static/vendor/github-dark.min.css" id="hljs-dark">
-<script>
-(function () {
-  var mode = 'dark';
-  try {
-    var stored = localStorage.getItem('arkai-gui-theme');
-    if (stored === 'light' || stored === 'auto' || stored === 'dark') mode = stored;
-  } catch (e) {}
-  var resolved = mode;
-  if (mode === 'auto') {
-    resolved = (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark';
-  }
-  document.documentElement.dataset.theme = resolved;
-  document.documentElement.dataset.themeMode = mode;
-  var dark = document.getElementById('hljs-dark'), light = document.getElementById('hljs-light');
-  if (dark && light) { dark.disabled = (resolved === 'light'); light.disabled = (resolved !== 'light'); }
-})();
-</script>
+<script src="/static/theme.js"></script>
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -269,8 +253,8 @@
   </section>
 </template>
 
-<script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js"></script>
+<script src="/static/vendor/xterm.js"></script>
+<script src="/static/vendor/addon-fit.js"></script>
 <script src="/static/vendor/markdown-it.min.js"></script>
 <script src="/static/vendor/purify.min.js"></script>
 <script src="/static/vendor/highlight.min.js"></script>

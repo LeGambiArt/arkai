@@ -77,16 +77,19 @@ Each session tile is an `arkai agent start` process, so without help every new s
 
 ## Requirements
 
-The xterm.js terminal assets load from the jsDelivr CDN at
-`cdn.jsdelivr.net` when the page opens. Viewing the GUI therefore needs
-network access; there is no bundled offline fallback. If the CDN is
-unreachable the page loads without a working terminal.
+All front-end assets are served by Arkai itself; nothing loads from a CDN
+and the GUI works fully offline. The terminal (xterm.js 5.5.0 with the
+fit addon) and the Markdown rendering libraries used by the prompt dialog
+(markdown-it, DOMPurify and highlight.js, including the `github.min.css`
+(light) and `github-dark.min.css` (dark) code themes) are vendored under
+`arkai/static/vendor/`. To update them, replace the files in that
+directory; `PROVENANCE.txt` there records the npm package, file and
+SHA-256 each file was taken from.
 
-The Markdown rendering libraries used by the prompt dialog (markdown-it,
-DOMPurify and highlight.js, including the `github.min.css` (light) and
-`github-dark.min.css` (dark) code themes) are vendored under `arkai/static/vendor/` and
-served with the rest of the GUI, so the prompt output and prompt tabs work
-offline. To update them, replace the files in that directory.
+Every response from the GUI server carries a Content-Security-Policy that
+only allows scripts from the GUI's own origin, plus `X-Frame-Options: DENY`,
+so a compromised third-party host cannot inject script into the page and
+no other page can embed the GUI.
 
 The server itself is otherwise standard-library only; no extra Python
 dependencies are installed for it.

@@ -3,7 +3,7 @@ import globals from 'globals';
 
 const BROWSER_GLOBALS = {
   // Third-party scripts loaded via <script> tags in arkai/static/index.html
-  // (CDN xterm + vendored bundles). Not imported as modules.
+  // (all vendored under arkai/static/vendor/). Not imported as modules.
   Terminal: 'readonly',
   FitAddon: 'readonly',
   hljs: 'readonly',

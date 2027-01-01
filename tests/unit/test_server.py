@@ -2,6 +2,8 @@
 
 import json
 import os
+import socket
+import threading
 from email.message import Message
 
 import pytest
@@ -1687,3 +1689,77 @@ def test_reset_stale_workspaces_exits_on_failure(tmp_path, monkeypatch, capsys):
 
     assert excinfo.value.code == 1
     assert "failed to reset workspaces: disk full" in capsys.readouterr().err
+
+
+# ---------- security headers ----------
+
+
+class _ProbeHandler(server.Handler):
+    """Handler for direct exercising of response helpers.
+
+    Skips handle()/finish() from BaseHTTPRequestHandler.__init__ (no request
+    parsing, no flush on construction) so tests drive the response side only.
+    A real socket pair carries the bytes out, with a reader thread draining
+    so a 283 KB body cannot block the writer.
+    """
+
+    requestline = ""  # send_response logs before any request was parsed
+
+    def handle(self):
+        pass
+
+    def finish(self):
+        pass
+
+
+def _probe_handler():
+    server_sock, client_sock = socket.socketpair()
+    handler = _ProbeHandler(client_sock, ("127.0.0.1", 50000), server_sock)  # ty: ignore[invalid-argument-type]
+    drained = bytearray()
+
+    def drain():
+        while True:
+            chunk = server_sock.recv(65536)
+            if not chunk:
+                break
+            drained.extend(chunk)
+
+    reader = threading.Thread(target=drain, daemon=True)
+    reader.start()
+    return handler, server_sock, client_sock, reader, drained
+
+
+def _close_probe(handler, server_sock, client_sock, reader, drained):
+    handler.wfile.flush()
+    server_sock.shutdown(socket.SHUT_WR)
+    reader.join(timeout=5)
+    server_sock.close()
+    client_sock.close()
+    return bytes(drained)
+
+
+def test_end_headers_adds_csp_and_frame_options():
+    handler, server_sock, client_sock, reader, drained = _probe_handler()
+    handler.request_version = "HTTP/1.1"
+    handler.end_headers()
+    sent = _close_probe(handler, server_sock, client_sock, reader, drained)
+    assert f"Content-Security-Policy: {server.CSP_POLICY}\r\n".encode() in sent
+    assert b"X-Frame-Options: DENY\r\n" in sent
+
+
+def test_csp_policy_forbids_external_scripts_and_frames():
+    assert "default-src 'self'" in server.CSP_POLICY
+    assert "script-src 'self'" in server.CSP_POLICY
+    assert "frame-ancestors 'none'" in server.CSP_POLICY
+
+
+def test_static_serves_vendored_xterm_assets():
+    handler, server_sock, client_sock, reader, drained = _probe_handler()
+    handler.request_version = "HTTP/1.1"
+    handler._static("vendor/xterm.js")
+    raw = _close_probe(handler, server_sock, client_sock, reader, drained)
+    head, _, body = raw.partition(b"\r\n\r\n")
+    assert b"Content-Type: application/javascript; charset=utf-8\r\n" in head
+    assert f"Content-Security-Policy: {server.CSP_POLICY}\r\n".encode() in head
+    assert b"X-Frame-Options: DENY" in head
+    assert b"xterm" in body.lower()

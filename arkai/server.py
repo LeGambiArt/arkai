@@ -745,12 +745,35 @@ CONTENT_TYPES = {
     ".woff2": "font/woff2",
 }
 
+# Content-Security-Policy sent on every GUI response. All scripts and styles
+# are served from this origin (arkai/static/vendor); xterm.js injects <style>
+# elements and the page uses style= attributes, so inline styles are allowed
+# (styles cannot execute script). img-src allows the inline SVG data: URI used
+# by style.css. frame-ancestors/X-Frame-Options keep the unauthenticated GUI
+# from being embedded by any other page.
+CSP_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; "
+    "connect-src 'self'; "
+    "font-src 'self'; "
+    "frame-ancestors 'none'"
+)
+
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "ArkaiGui/0.1"
 
     def log_message(self, format, *args):
         sys.stderr.write(f"{self.address_string()} - {format % args}\n")
+
+    def end_headers(self):
+        # Security headers ride on every response (HTML, JSON, static files,
+        # SSE streams) without touching each send_header call site.
+        self.send_header("Content-Security-Policy", CSP_POLICY)
+        self.send_header("X-Frame-Options", "DENY")
+        super().end_headers()
 
     # ---------- loopback guard ----------
 
