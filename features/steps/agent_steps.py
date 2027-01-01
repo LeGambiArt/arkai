@@ -28,6 +28,7 @@ def step_cancel_pi_installation(context):
     with (
         patch("builtins.input", return_value="n"),
         patch.object(tools, "_is_tool_installed", return_value=False),
+        patch.object(tools, "_arapuca_available", return_value=True),
         patch.object(agent.utils, "run_command") as run_command,
     ):
         agent.cmd_agent_install("pi")

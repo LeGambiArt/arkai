@@ -22,12 +22,12 @@ prefers the Arkai-managed OpenCode executable and falls back to `opencode` on
 `PATH` if no managed install is present.
 Install and update operations request confirmation and execute through the
 configured sandbox with a constrained set of host utilities and runtime
-paths. When the configured Arapuca executable cannot be resolved, Arkai
-warns that the operation will run with no sandbox and executes the same
-commands on the host, with their writable locations still pointed at the
-Arkai-managed directories. Removal takes the same path: it warns and
-runs `rm` on the host when Arapuca is unavailable, still limited to
-Arkai-owned files.
+paths. Because the installers are unpinned remote scripts, these
+operations fail closed: when the configured Arapuca executable cannot be
+resolved, Arkai refuses to run them with an error, before any
+confirmation prompt or network fetch. Removal keeps the warn-and-proceed
+host fallback: it warns and runs `rm` on the host when Arapuca is
+unavailable, still limited to Arkai-owned files.
 
 Splash has no installer script; Arkai downloads the version-pinned release
 archive and its `SHA256SUMS` from Splash's GitHub releases, verifies the

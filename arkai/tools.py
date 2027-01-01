@@ -349,17 +349,22 @@ def _sandbox_scope() -> str:
     return "inside Arapuca" if _arapuca_available() else "with no sandbox"
 
 
-def _warn_no_sandbox(action: str) -> None:
-    """Warn before a managed tool operation executes without the Arapuca sandbox."""
+def _require_arapuca(action: str) -> None:
+    """Refuse network-fetching install/update flows when Arapuca is missing."""
     if _arapuca_available():
         return
-    if action == "install":
-        detail = "the installation script will install the tool with no sandbox"
-    elif action == "remove":
-        detail = "the removal will run with no sandbox"
-    else:
-        detail = f"the {action} script will run with no sandbox"
-    utils.warn(f"🚨 arapuca is not available: {detail}.")
+    raise RuntimeError(
+        f"arapuca is not available: tools {action} downloads and runs the tool's "
+        "installer, so it requires the Arapuca sandbox. Install arapuca or set "
+        "sandbox.path in the Arkai configuration, then retry."
+    )
+
+
+def _warn_no_sandbox() -> None:
+    """Warn before a managed tool removal executes without the Arapuca sandbox."""
+    if _arapuca_available():
+        return
+    utils.warn("🚨 arapuca is not available: the removal will run with no sandbox.")
 
 
 def _build_sandbox_prefix(
@@ -1059,7 +1064,7 @@ def _verify_splash_archive(
 
 
 def _install_or_update_tool(tool_name: str, action: str) -> None:
-    _warn_no_sandbox(action)
+    _require_arapuca(action)
     if tool_name == "strata":
         _install_or_update_strata(action)
     elif tool_name == "pi":
@@ -1129,7 +1134,7 @@ def cmd_tools_remove(tool_name: str) -> None:
     _validate_tool(tool_name)
     if not _is_tool_installed(tool_name):
         raise RuntimeError(f"Arkai-managed {tool_name} is not installed")
-    _warn_no_sandbox("remove")
+    _warn_no_sandbox()
 
     root = _tool_root(tool_name)
     if not _confirm("remove", tool_name, root):

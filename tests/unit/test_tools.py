@@ -665,6 +665,7 @@ def test_opencode_install_without_homebrew_omits_suggestion(
     monkeypatch.setattr(agent_opencode, "get_install_dir", lambda: root)
     monkeypatch.setattr(tools.platform, "system", lambda: "Linux")
     monkeypatch.setattr(tools.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(tools, "_arapuca_available", lambda: True)
 
     with (
         patch("builtins.input", return_value="n"),
@@ -742,85 +743,70 @@ def test_update_requires_an_arkai_managed_install() -> None:
             tools.cmd_tools_update("strata")
 
 
-def test_install_warns_and_runs_without_sandbox_when_arapuca_is_missing(
-    tmp_path: Path, monkeypatch, capsys
-) -> None:
-    """A missing Arapuca still installs Strata, after a no-sandbox warning."""
-    root = tmp_path / "strata"
+@pytest.mark.parametrize("tool_name", ["strata", "pi", "omp", "opencode", "splash"])
+def test_install_without_arapuca_fails_closed(tool_name: str, tmp_path: Path, monkeypatch) -> None:
+    """Without Arapuca, installs refuse before any prompt, download, or command."""
+    root = tmp_path / tool_name
     monkeypatch.setattr(tools, "get_strata_root", lambda: root)
-    monkeypatch.setattr(tools.platform, "system", lambda: "Linux")
     monkeypatch.setattr(tools, "_arapuca_available", lambda: False)
-    commands: list[list[str]] = []
 
-    def run_command(command: list[str], **kwargs) -> tuple[int, str, str]:
-        commands.append(command)
-        if str(installer) in command:
-            _create_strata_install(root)
-        elif str(root / "bin" / "strata") in command:
-            return 0, "Strata 0.2.3\n", ""
-        return 0, "", ""
-
-    installer = root / "tmp" / "install.sh"
     with (
-        patch("builtins.input", return_value="yes"),
-        patch.object(
-            tools,
-            "_download_installer",
-            side_effect=lambda path: path.write_text("#!/bin/sh\n# official installer\n"),
-        ),
-        patch.object(tools.utils, "run_command", side_effect=run_command),
+        patch.object(tools, "_is_tool_installed", return_value=False),
+        patch.object(tools, "_confirm") as confirm,
+        patch.object(tools, "_run_sandboxed") as run_sandboxed,
+        patch.object(tools, "run_sandboxed_tool") as run_sandboxed_tool,
+        patch.object(tools, "_download_installer") as download_installer,
+        patch.object(tools, "_download_splash_file") as download_splash,
     ):
-        tools.cmd_tools_install("strata")
+        with pytest.raises(RuntimeError, match="requires the Arapuca sandbox"):
+            tools.cmd_tools_install(tool_name)
 
-    captured = capsys.readouterr()
-    assert "🚨 arapuca is not available" in captured.err
-    assert "no sandbox" in captured.err
-    assert len(commands) == 2
-    assert all("--" not in command for command in commands)
-    assert all(command[0].endswith("/env") for command in commands)
-    assert "Strata install complete (Strata 0.2.3)" in captured.out
-    assert tools._is_managed_strata_installed()
+    confirm.assert_not_called()
+    run_sandboxed.assert_not_called()
+    run_sandboxed_tool.assert_not_called()
+    download_installer.assert_not_called()
+    download_splash.assert_not_called()
+    assert not root.exists()
 
 
-def test_update_warns_and_runs_without_sandbox_when_arapuca_is_missing(
-    tmp_path: Path, monkeypatch, capsys
-) -> None:
-    """A missing Arapuca still updates Strata, after a no-sandbox warning."""
+def test_update_without_arapuca_fails_closed(tmp_path: Path, monkeypatch) -> None:
+    """Without Arapuca, updates refuse before any prompt, download, or command."""
     root = tmp_path / "strata"
     _create_strata_install(root, "0.2.2")
     monkeypatch.setattr(tools, "get_strata_root", lambda: root)
-    monkeypatch.setattr(tools.platform, "system", lambda: "Linux")
     monkeypatch.setattr(tools, "_arapuca_available", lambda: False)
     commands: list[list[str]] = []
+    prompts: list[str] = []
+
+    def input_recorder(prompt: str = "") -> str:
+        prompts.append(prompt)
+        return "yes"
 
     def run_command(command: list[str], **kwargs) -> tuple[int, str, str]:
         commands.append(command)
-        if str(installer) in command:
-            (root / "data" / "terminal" / "current").unlink()
-            (root / "bin" / "strata").unlink()
-            _create_strata_install(root, "0.2.3")
-        elif str(root / "bin" / "strata") in command:
-            return 0, "Strata 0.2.3\n", ""
         return 0, "", ""
 
-    installer = root / "tmp" / "install.sh"
-    with (
-        patch("builtins.input", return_value="yes"),
-        patch.object(
-            tools,
-            "_download_installer",
-            side_effect=lambda path: path.write_text("#!/bin/sh\n# official installer\n"),
-        ),
-        patch.object(tools.utils, "run_command", side_effect=run_command),
-    ):
-        tools.cmd_tools_update("strata")
+    def run_sandboxed(prefix: list[str], command: list[str], **kwargs) -> tuple[int, str, str]:
+        commands.append(command)
+        return 0, "Strata 0.2.2\n", ""
 
-    captured = capsys.readouterr()
-    assert "🚨 arapuca is not available" in captured.err
-    assert "update script will run with no sandbox" in captured.err
-    assert all("--" not in command for command in commands)
-    assert "Strata update complete (Strata 0.2.3)" in captured.out
-    assert tools._is_managed_strata_installed()
+    with (
+        patch("builtins.input", side_effect=input_recorder),
+        patch.object(tools.utils, "run_command", side_effect=run_command),
+        patch.object(tools, "_run_sandboxed", side_effect=run_sandboxed),
+        patch.object(
+            tools, "_build_sandbox_prefix", return_value=([], {"env": "/usr/bin/env"}, {})
+        ),
+        patch.object(tools, "_download_installer") as download_installer,
+    ):
+        with pytest.raises(RuntimeError, match="requires the Arapuca sandbox"):
+            tools.cmd_tools_update("strata")
+
+        assert prompts == []
+        assert commands == []
+        download_installer.assert_not_called()
+        assert tools._is_managed_strata_installed()
+        assert tools._strata_version() == "Strata 0.2.2"
 
 
 def test_remove_warns_and_runs_without_sandbox_when_arapuca_is_missing(
@@ -1022,6 +1008,7 @@ def test_splash_install_downloads_verifies_and_extracts_in_sandbox(
     monkeypatch.setattr(tools.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(tools.platform, "machine", lambda: "arm64")
     monkeypatch.setattr(tools.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(tools, "_arapuca_available", lambda: True)
     sandbox_calls: list[dict] = []
     commands: list[list[str]] = []
     downloads: list[str] = []
@@ -1080,6 +1067,7 @@ def test_splash_install_refuses_archive_missing_from_checksums(tmp_path: Path, m
     monkeypatch.setattr(tools.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(tools.platform, "machine", lambda: "arm64")
     monkeypatch.setattr(tools.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(tools, "_arapuca_available", lambda: True)
 
     def download(name: str, destination: Path) -> None:
         if name.endswith("SHA256SUMS"):
@@ -1110,6 +1098,7 @@ def test_splash_install_rejects_checksum_mismatch(tmp_path: Path, monkeypatch) -
     monkeypatch.setattr(tools.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(tools.platform, "machine", lambda: "arm64")
     monkeypatch.setattr(tools.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(tools, "_arapuca_available", lambda: True)
     sandbox_calls: list[dict] = []
 
     def download(name: str, destination: Path) -> None:
@@ -1145,6 +1134,7 @@ def test_splash_update_replaces_previous_release(tmp_path: Path, monkeypatch) ->
     monkeypatch.setattr(tools.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(tools.platform, "machine", lambda: "arm64")
     monkeypatch.setattr(tools.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(tools, "_arapuca_available", lambda: True)
     sandbox_calls: list[dict] = []
 
     def download(name: str, destination: Path) -> None:
@@ -1188,6 +1178,7 @@ def test_splash_install_rejects_unsupported_release(tmp_path: Path, monkeypatch)
     monkeypatch.setattr(tools.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(tools.platform, "machine", lambda: "arm64")
     monkeypatch.setattr(tools.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(tools, "_arapuca_available", lambda: True)
     sandbox_calls: list[dict] = []
 
     def download(name: str, destination: Path) -> None:
