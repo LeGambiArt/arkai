@@ -91,7 +91,7 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 #help-btn svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 #help-btn:hover { border-color: var(--accent); }
 
-.help-modal { width: min(640px, 94vw); max-height: 86vh; padding: 0; overflow: hidden; display: flex; flex-direction: column; }
+.help-modal[open] { width: min(640px, 94vw); max-height: 86vh; padding: 0; overflow: hidden; display: flex; flex-direction: column; }
 .help-head { display: flex; align-items: center; gap: 8px; padding: 12px 16px 0; }
 .help-head h2 { margin: 0; font-size: 16px; }
 .help-head button { width: 28px; height: 28px; padding: 0; font-size: 18px; line-height: 1; border-radius: 6px; background: transparent; border-color: transparent; }
