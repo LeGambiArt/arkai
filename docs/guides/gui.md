@@ -120,7 +120,7 @@ exits. Terminal shells are tracked by the server as sessions of kind
 plumbing, reconnect on reload like tiles do, and are not counted as
 sessions. Closing a terminal closes that pane immediately and signals
 the login shell with SIGHUP in the background. Terminal and agent panes
-render at the same font size.
+render at the same font size. GUI terminals are spawned as login shells; when the login shell is zsh, arkai passes `-o emacs` so Ctrl+A and Ctrl+E reach the shell’s line editor as beginning/end of line instead of triggering zsh’s vi keymap (selected when `EDITOR` contains “vi”).
 
 The server writes a log to `~/.local/state/arkai/server-<port>.log`
 (mode `0600`). Stopping the server removes the pid and state files but

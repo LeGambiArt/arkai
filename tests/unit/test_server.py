@@ -1496,7 +1496,7 @@ def test_create_terminal_spawns_login_shell(tmp_path, monkeypatch):
     parent = mgr.create_session(project=str(tmp_path), agent="opencode", name="")
     term = mgr.create_terminal(parent.id, cols=100, rows=40)
 
-    assert captured["cmd"] == ["/bin/zsh", "-l"]
+    assert captured["cmd"] == ["/bin/zsh", "-l", "-o", "emacs"]
     assert captured["project"] == str(tmp_path)  # resolved project dir of parent
     assert captured["kind"] == "terminal"
     assert captured["agent"] == "zsh"
@@ -1507,6 +1507,61 @@ def test_create_terminal_spawns_login_shell(tmp_path, monkeypatch):
     assert term.workspace == parent.workspace
     assert term.to_dict()["kind"] == "terminal"
     assert term.to_dict()["parent_id"] == parent.id
+
+
+def test_create_terminal_non_zsh_gets_no_emacs_option(tmp_path, monkeypatch):
+    captured = {}
+
+    def fake_forkpty():
+        return (4243, 92)
+
+    monkeypatch.setattr(server.os, "forkpty", fake_forkpty)
+    monkeypatch.setattr(server, "set_winsize", lambda fd, cols, rows: None)
+    monkeypatch.setattr(server.shutil, "which", lambda name: None)
+    monkeypatch.setattr(server, "_session_credential_bindings", lambda project: {})
+    monkeypatch.setattr(
+        server.threading, "Thread", lambda *a, **k: type("T", (), {"start": lambda self: None})()
+    )
+    monkeypatch.setenv("SHELL", "/bin/sh")
+
+    real_spawn = server.SessionManager._spawn
+
+    def spy_spawn(
+        self,
+        project,
+        cmd,
+        env,
+        winsize,
+        workspace_token,
+        *,
+        kind,
+        agent,
+        name,
+        parent_id=None,
+        sandboxed=False,
+    ):
+        captured["cmd"] = cmd
+        return real_spawn(
+            self,
+            project,
+            cmd,
+            env,
+            winsize,
+            workspace_token,
+            kind=kind,
+            agent=agent,
+            name=name,
+            parent_id=parent_id,
+            sandboxed=sandboxed,
+        )
+
+    monkeypatch.setattr(server.SessionManager, "_spawn", spy_spawn)
+
+    mgr = server.SessionManager()
+    parent = mgr.create_session(project=str(tmp_path), agent="opencode", name="")
+    mgr.create_terminal(parent.id, cols=100, rows=40)
+
+    assert captured["cmd"] == ["/bin/sh", "-l"]
 
 
 def test_create_terminal_requires_running_agent_parent(tmp_path, monkeypatch):

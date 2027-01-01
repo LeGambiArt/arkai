@@ -481,6 +481,13 @@ class SessionManager:
         cmd = [shell, "-l"]
         env = _session_child_env(os.environ, None, None)
         shell_name = os.path.basename(shell) or shell
+        if shell_name == "zsh":
+            # zsh aliases the ZLE "main" keymap to viins when $EDITOR or $VISUAL
+            # contains the substring "vi" (Src/Zle/zle_keymap.c), which binds
+            # ^A/^E to self-insert. The GUI terminal inherits the launching
+            # shell's $EDITOR, so force emacs: line-editing shortcuts must not
+            # depend on how the server was started.
+            cmd += ["-o", "emacs"]
         return self._spawn(
             parent.project,
             cmd,
