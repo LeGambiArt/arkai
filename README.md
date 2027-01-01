@@ -51,6 +51,8 @@ Optional extras are described in the [user guides](docs/guides).
 
 ## Start using Arkai
 
+![Arkai CLI demo](docs/arkai-cli-demo.gif)
+
 Download a model and start an agent (this example skips MCP and
 sandboxing, so use it only in a workspace you trust):
 
@@ -94,6 +96,8 @@ arkai config edit --project
 
 Arkai also ships an optional local web GUI for sessions. Start the
 server first, then open the workspace in a browser:
+
+![Arkai GUI demo](docs/arkai-demo.gif)
 
 ```bash
 arkai server start   # prints the URL; binds to 127.0.0.1 only, does not open a browser
