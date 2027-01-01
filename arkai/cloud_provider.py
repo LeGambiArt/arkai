@@ -146,11 +146,12 @@ def _normalize_base_url(value: object, path: str) -> tuple[str, str]:
     try:
         parsed_url = urlsplit(base_url)
         port = parsed_url.port
+        hostname = parsed_url.hostname
     except ValueError as error:
         raise ValueError(f"{path} must be a valid HTTPS URL") from error
     if (
         parsed_url.scheme != "https"
-        or not parsed_url.hostname
+        or not hostname
         or parsed_url.username is not None
         or parsed_url.password is not None
         or parsed_url.query
@@ -159,7 +160,12 @@ def _normalize_base_url(value: object, path: str) -> tuple[str, str]:
         raise ValueError(f"{path} must be HTTPS without credentials, query, or fragment")
     if port is not None and port == 0:
         raise ValueError(f"{path} port must be between 1 and 65535")
-    return base_url, _url_host(parsed_url.hostname, port)
+    if "%" in hostname:
+        # Zone IDs (fe80::1%eth0) identify a local interface, not a remote
+        # host: they must never reach the sandbox egress allowlist, where the
+        # '%' glob semantics (or a launcher's looser matching) could subvert it.
+        raise ValueError(f"{path} must not contain an IPv6 zone ID")
+    return base_url, _url_host(hostname, port)
 
 
 def _normalize_models(value: object, path: str, default_model: str | None) -> list[dict]:

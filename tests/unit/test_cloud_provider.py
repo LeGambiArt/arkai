@@ -368,6 +368,25 @@ def test_rejects_legacy_api_key_env_configuration() -> None:
         cloud_provider.normalize_custom_cloud_config(config)
 
 
+def test_rejects_ipv6_zone_id_in_base_url() -> None:
+    # A zone ID names a local interface, not a remote host; it must never
+    # reach the sandbox egress allowlist.
+    for base_url in ("https://[fe80::1%25eth0]/v1", "https://[fe80::1%eth0]/v1"):
+        config = _base_config()
+        config["base_url"] = base_url
+        with pytest.raises(ValueError, match="zone ID"):
+            cloud_provider.normalize_custom_cloud_config(config)
+
+
+def test_accepts_plain_ipv6_base_url() -> None:
+    config = _base_config()
+    config["base_url"] = "https://[2001:db8::1]/v1"
+
+    normalized = cloud_provider.normalize_custom_cloud_config(config)
+
+    assert normalized["providers"]["gateway"]["host"] == "[2001:db8::1]:443"
+
+
 def test_shared_source_can_be_inherited_by_multiple_providers() -> None:
     config = cloud_provider.normalize_custom_cloud_config(
         {
