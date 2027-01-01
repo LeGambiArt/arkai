@@ -49,12 +49,53 @@
     <svg class="icon-expand" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/></svg>
     <svg class="icon-compress" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h5V3M21 8h-5V3M3 16h5v5M21 16h-5v5"/></svg>
   </button>
+  <button id="help-btn" type="button" title="Help" aria-label="Help">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 1 1 4.5 2.6c-.8.4-1.59 1-1.59 2.4"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+  </button>
   <button id="settings-btn">Settings</button>
   <button id="new-prompt-btn">New prompt</button>
   <button id="new-session-btn" class="primary">New session</button>
 </header>
 <div id="toast" class="toast" role="status" popover="manual"></div>
 <main id="tiles"></main>
+
+<dialog id="help-dialog" class="help-modal" aria-labelledby="help-title">
+  <div class="help-head">
+    <h2 id="help-title">Arkai GUI</h2>
+    <div class="spacer"></div>
+    <button type="button" id="help-close" aria-label="Close">×</button>
+  </div>
+  <div class="help-body">
+    <p>A local web GUI for coding-agent sessions. Each tile launches an agent in
+    a real terminal behind a websocket; the top bar switches workspaces, opens
+    prompts, settings, theme and full screen.</p>
+    <ul class="help-overview">
+      <li><strong>New session</strong> — launch an agent on a project directory (top bar, or open in its own tile and split panes).</li>
+      <li><strong>New prompt</strong> — one-shot, non-interactive agent run (<code>arkai agent prompt</code>); opens in the current workspace as a run you can read and dismiss.</li>
+      <li><strong>Tiles</strong> — each session is a tile; hover focuses its terminal (focus follows mouse). Drag the title bar to dock or rearrange; resize from edges.</li>
+      <li><strong>Terminal</strong> — the terminal button in a tile's title bar (<svg class="help-inline-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 9l3 3-3 3"/><line x1="12" y1="15" x2="16" y2="15"/></svg>) or <kbd>Ctrl+Alt+T</kbd> opens a login shell in the tile's working directory.</li>
+      <li><strong>Split panes</strong> — open several panes in a tile; cycle them with <kbd>Ctrl+Alt+[</kbd> / <kbd>Ctrl+Alt+]</kbd>.</li>
+      <li><strong>Workspaces</strong> — URL-scoped views (<code>?workspace=&lt;token&gt;</code>) over the same local server; create, rename and switch from the top bar.</li>
+      <li><strong>Settings</strong> — edit the global and project configuration (validated before saving).</li>
+      <li><strong>Theme</strong> — cycle dark → light → auto; remembers itself per browser and follows terminals and markdown highlighting.</li>
+      <li><strong>Full screen</strong> — top bar toggle; <kbd>Esc</kbd> leaves full screen outside terminals.</li>
+    </ul>
+    <h3>Keyboard shortcuts</h3>
+    <table class="help-shortcuts">
+      <thead><tr><th scope="col">Shortcut</th><th scope="col">Action</th></tr></thead>
+      <tbody>
+        <tr><td><kbd>Ctrl+Alt+Arrow</kbd></td><td>Move focus to the nearest tile in that direction (nearest tile by top-left corner wins); the window warps the pointer to the tile center without handing focus to what is under it.</td></tr>
+        <tr><td><kbd>Ctrl+Alt+]</kbd></td><td>Cycle the tile's panes forward (wrapping); a no-op for a single-pane tile.</td></tr>
+        <tr><td><kbd>Ctrl+Alt+[</kbd></td><td>Cycle the tile's panes backward (wrapping).</td></tr>
+        <tr><td><kbd>Ctrl+Alt+T</kbd></td><td>Open a new terminal pane in the active tile. Requires the tile's session to be running; a no-op with no active tile, with a modal dialog open, or mid-drag.</td></tr>
+        <tr><td><kbd>Esc</kbd></td><td>Close a dialog / menu / drag; leave full screen (unless a terminal pane has focus in full screen on Chromium, which Keyboard Lock routes it to).</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="dialog-actions">
+    <button type="button" id="help-dismiss" class="primary">Close</button>
+  </div>
+</dialog>
 
 <dialog id="new-session-dialog">
   <form method="dialog" id="new-session-form">

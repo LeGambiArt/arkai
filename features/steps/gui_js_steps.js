@@ -274,3 +274,32 @@ Then('a POST request is made to {string} with kind {string} and parent {string}'
 Then('the workspace button shows {string}', function (name) {
   assert.equal(this.document.getElementById('workspace-name').textContent.trim(), name);
 });
+
+When('I open the help dialog', async function () {
+  this.document.getElementById('help-btn').click();
+  await flushAsync(5);
+  assert.equal(this.document.getElementById('help-dialog').open, true, 'help dialog is open');
+});
+
+When('I close the help dialog', async function () {
+  this.document.getElementById('help-dismiss').click();
+  await flushAsync(5);
+});
+
+Then('the help dialog is closed', function () {
+  assert.equal(this.document.getElementById('help-dialog').open, false);
+});
+
+Then('the help dialog lists the keyboard shortcuts', function () {
+  const text = this.document.getElementById('help-dialog').textContent;
+  for (const combo of ['Ctrl+Alt+Arrow', 'Ctrl+Alt+[', 'Ctrl+Alt+]', 'Ctrl+Alt+T', 'Esc']) {
+    assert.ok(text.includes(combo), `help dialog mentions ${combo}`);
+  }
+});
+
+Then('the help dialog describes what the GUI offers', function () {
+  const text = this.document.getElementById('help-dialog').textContent;
+  for (const item of ['New session', 'New prompt', 'Workspaces', 'Settings', 'Terminal']) {
+    assert.ok(text.includes(item), `help dialog describes ${item}`);
+  }
+});

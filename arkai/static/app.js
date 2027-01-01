@@ -2406,6 +2406,10 @@ restorePromptRuns();
 
 const settingsBtn = document.getElementById('settings-btn');
 const settingsDialog = document.getElementById('settings-dialog');
+const helpBtn = document.getElementById('help-btn');
+const helpDialog = document.getElementById('help-dialog');
+const helpClose = document.getElementById('help-close');
+const helpDismiss = document.getElementById('help-dismiss');
 const settingsForm = document.getElementById('settings-form');
 const settingsPath = document.getElementById('settings-path');
 const settingsBanner = document.getElementById('settings-banner');
@@ -4165,3 +4169,6 @@ settingsDialog.addEventListener('close', () => {
   settingsState = null;
 });
 settingsBtn.addEventListener('click', () => openSettings());
+helpBtn.addEventListener('click', () => helpDialog.showModal());
+helpClose.addEventListener('click', () => helpDialog.close());
+helpDismiss.addEventListener('click', () => helpDialog.close());

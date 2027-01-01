@@ -81,3 +81,11 @@ Feature: Arkai GUI behavior (JavaScript)
     Given the GUI page is loaded with one running session
     When I press Ctrl+Alt+T with the Settings dialog open
     Then no POST request is made to "/api/sessions"
+
+  Scenario: The help button opens a dialog that lists shortcuts and GUI functionality
+    Given the GUI page is loaded with no sessions
+    When I open the help dialog
+    Then the help dialog lists the keyboard shortcuts
+    And the help dialog describes what the GUI offers
+    When I close the help dialog
+    Then the help dialog is closed

@@ -41,6 +41,10 @@ The top bar has a theme toggle (moon = dark, sun = light, computer/monitor = aut
 
 Sessions created from the GUI launch agents that follow the resolved GUI theme at startup. Running sessions are not re-themed when you toggle the top-bar button; create a new session to get the new appearance. At session creation the GUI sends the resolved (`light` or `dark`, never `auto`) theme to the server, which passes `ARKAI_THEME=light|dark` and `COLORFGBG` in the session environment (`ARKAI_GUI=1` already marks GUI-launched sessions). Per agent, on startup: pi launches with `--use-theme system`; opencode launches with inline CLI config `theme.mode=system` (merged over your `cli.json`); omp auto-follows the terminal background (OSC 11 / `COLORFGBG`). Setting `agent.theme` in the configuration overrides this for pi and opencode. `arkai agent start` in a plain terminal is unchanged.
 
+## Help
+
+The top bar has a `?` button between the full-screen toggle and Settings. It opens a help dialog with a brief description of what the GUI offers (sessions, prompts, tiles, workspaces, theme and full screen) and a table of the keyboard shortcuts: `Ctrl+Alt+Arrow` (tile focus), `Ctrl+Alt+[` / `Ctrl+Alt+]` (cycle panes), `Ctrl+Alt+T` (new terminal in the active tile), and `Esc` (close or leave full screen, unless a terminal pane has Keyboard Lock on Chromium). The shortcuts are fixed, not configurable; the dialog lists what the page itself implements, so browser reservations still apply. Close it with the `x`, the `Close` button, or by clicking the backdrop's cancel target.
+
 ## Full screen
 
 The top bar has a full-screen toggle next to the theme button (corner-expand icon). Clicking it asks the browser to show the GUI in full screen via the Fullscreen API; the icon switches to corner-compress and clicking again (or pressing `Esc`) exits. The button reflects the actual state: it tracks `fullscreenchange`, so entering or leaving full screen by any means (including the browser's own shortcuts) updates the icon, and is disabled when the browser does not support the Fullscreen API. No configuration is written.
