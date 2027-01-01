@@ -1,4 +1,4 @@
-"""wtmcp plugin management and server lifecycle."""
+"""wtmcp server lifecycle."""
 
 import argparse
 import os
@@ -16,20 +16,12 @@ def exec_cmd(args: argparse.Namespace) -> None:
             cmd_wtmcp_start(
                 args.path,
                 args.port,
-                args.enable_plugins,
-                args.disable_plugins,
                 args.wtmcp_config,
             )
         case "stop":
             cmd_wtmcp_stop(args.port)
         case "status":
             cmd_wtmcp_status(args.port)
-        case "list":
-            cmd_wtmcp_list(args.port)
-        case "enable":
-            cmd_wtmcp_enable(args.plugin)
-        case "disable":
-            cmd_wtmcp_disable(args.plugin)
 
 
 def ingest_cli_options(subparsers: argparse._SubParsersAction) -> None:
@@ -38,7 +30,7 @@ def ingest_cli_options(subparsers: argparse._SubParsersAction) -> None:
     Args:
         parser: The argparse subparser to add arguments to
     """
-    wtmcp_parser = subparsers.add_parser("wtmcp", help="Manage wtmcp plugins and server")
+    wtmcp_parser = subparsers.add_parser("wtmcp", help="Manage the wtmcp server")
     wtmcp_subparsers = wtmcp_parser.add_subparsers(dest="wtmcp_cmd", required=True)
     # status subcommand
     status_parser = wtmcp_subparsers.add_parser("status", help="Show wtmcp server status")
@@ -54,203 +46,9 @@ def ingest_cli_options(subparsers: argparse._SubParsersAction) -> None:
         dest="wtmcp_config",
         help="Override base wtmcp config file path (default: ~/.config/wtmcp/config.yaml)",
     )
-    start_parser.add_argument(
-        "--enable",
-        action="append",
-        dest="enable_plugins",
-        help="Enable plugin (can be used multiple times)",
-    )
-    start_parser.add_argument(
-        "--disable",
-        action="append",
-        dest="disable_plugins",
-        help="Disable plugin (can be used multiple times)",
-    )
     # stop subcommand
     stop_parser = wtmcp_subparsers.add_parser("stop", help="Stop wtmcp server")
     stop_parser.add_argument("--port", type=int, help="Port of instance to stop")
-    # list subcommand
-    list_parser = wtmcp_subparsers.add_parser("list", help="List available plugins")
-    list_parser.add_argument(
-        "--port", type=int, help="Port of running instance to show plugins for"
-    )
-    # enable subcommand
-    enable_parser = wtmcp_subparsers.add_parser("enable", help="Enable a plugin")
-    enable_parser.add_argument("plugin", help="Plugin name")
-    # disable subcommand
-    disable_parser = wtmcp_subparsers.add_parser("disable", help="Disable a plugin")
-    disable_parser.add_argument("plugin", help="Plugin name")
-
-
-def cmd_wtmcp_list(port: int | None = None) -> None:
-    """List available wtmcp plugins and show which are enabled.
-
-    Args:
-        port: Port of running instance, or None to find the only running instance
-
-    Raises:
-        RuntimeError: If no port specified and no or multiple instances are running
-    """
-    # Get wtmcp binary path
-    cfg = config.load_config()
-    wtmcp_bin = config.get_config_value(cfg, "wtmcp.path", "wtmcp")
-    try:
-        wtmcp_path = utils.resolve_binary(wtmcp_bin)
-    except RuntimeError:
-        raise RuntimeError("wtmcp binary not found. Configure wtmcp.path in .arkai.yaml")
-
-    # Determine which instance to show
-    if port is None:
-        # Find running instances
-        running_ports = _get_running_instances()
-        if not running_ports:
-            raise RuntimeError("No running wtmcp instances")
-        elif len(running_ports) > 1:
-            raise RuntimeError(
-                f"Multiple wtmcp instances running on ports: {', '.join(map(str, running_ports))}. "
-                f"Specify --port to select which one"
-            )
-        else:
-            port = running_ports[0]
-
-    # Load state for the instance to get enabled plugins
-    state_path = get_wtmcp_state_path(port)
-    try:
-        state = utils.load_yaml(state_path)
-        enabled_plugins = state.get("effective_plugins", [])
-    except FileNotFoundError:
-        raise RuntimeError(f"No running wtmcp instance found on port {port}")
-
-    # Run wtmcp check to get available plugins
-    try:
-        result = subprocess.run(
-            [wtmcp_path, "check"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        if result.returncode == 0:
-            # Parse output to extract discovered plugins
-            plugins_list = []
-            in_plugins_section = False
-            for line in result.stdout.split("\n"):
-                if "discovered plugins:" in line:
-                    in_plugins_section = True
-                    continue
-                if in_plugins_section:
-                    line = line.strip()
-                    if not line or line.startswith("tool discovery:"):
-                        break
-                    if line.startswith("- "):
-                        # Extract plugin name and version (format: "- name vX.Y.Z")
-                        plugin_info = line[2:].split()[0:2]  # Get name and version
-                        if plugin_info:
-                            plugins_list.append(" ".join(plugin_info))
-
-            utils.info(f"=== wtmcp Plugins (port {port}) ===\n")
-
-            # Show discovered plugins with status (sorted by name)
-            if plugins_list:
-                plugins_list_sorted = sorted(plugins_list, key=lambda x: x.split()[0])
-                for plugin_info in plugins_list_sorted:
-                    # Format: "name vX.Y.Z"
-                    parts = plugin_info.split()
-                    plugin_name = parts[0]
-                    version = parts[1] if len(parts) > 1 else ""
-
-                    is_enabled = plugin_name in enabled_plugins
-
-                    # Discovered plugins: green if enabled, light grey if disabled
-                    status_emoji = "🟢" if is_enabled else "⚪"
-                    version_str = f" {version}" if version else ""
-                    utils.info(f"{status_emoji} {plugin_name}{version_str}")
-
-                # Show enabled plugins that are NOT discovered (sorted by name)
-                discovered_names = [p.split()[0] for p in plugins_list] if plugins_list else []
-                not_discovered = sorted([p for p in enabled_plugins if p not in discovered_names])
-                for plugin_name in not_discovered:
-                    utils.info(f"🔴 {plugin_name} (not discovered)")
-            else:
-                utils.info("No plugins discovered")
-        else:
-            utils.info("Failed to list plugins from wtmcp")
-    except subprocess.TimeoutExpired:
-        utils.info("wtmcp check timed out")
-    except Exception as e:
-        utils.info(f"Error listing plugins: {e}")
-
-
-def cmd_wtmcp_enable(plugin_name: str) -> None:
-    """Enable a wtmcp plugin in project config.
-
-    Args:
-        plugin_name: Name of the plugin to enable
-
-    Raises:
-        RuntimeError: If config file not found
-    """
-    project_config_path = ".arkai.yaml"
-    if not os.path.exists(project_config_path):
-        raise RuntimeError(
-            "Project config not found. Create .arkai.yaml first with 'arkai config init'"
-        )
-
-    project_config = utils.load_yaml(project_config_path)
-    plugins = project_config.get("wtmcp", {}).get("plugins")
-
-    # Handle None (not present) vs empty list (explicit opt-out)
-    if plugins is None:
-        # Plugins not in config, start with empty list
-        plugins = []
-    elif not isinstance(plugins, list):
-        plugins = []
-
-    if plugin_name in plugins:
-        utils.info(f"Plugin '{plugin_name}' is already enabled")
-        return
-
-    plugins.append(plugin_name)
-    if "wtmcp" not in project_config:
-        project_config["wtmcp"] = {}
-    project_config["wtmcp"]["plugins"] = plugins
-
-    utils.save_yaml(project_config_path, project_config)
-    utils.info(f"Plugin '{plugin_name}' enabled in .arkai.yaml")
-
-
-def cmd_wtmcp_disable(plugin_name: str) -> None:
-    """Disable a wtmcp plugin in project config.
-
-    Args:
-        plugin_name: Name of the plugin to disable
-
-    Raises:
-        RuntimeError: If config file not found
-    """
-    project_config_path = ".arkai.yaml"
-    if not os.path.exists(project_config_path):
-        raise RuntimeError(
-            "Project config not found. Create .arkai.yaml first with 'arkai config init'"
-        )
-
-    project_config = utils.load_yaml(project_config_path)
-    plugins = project_config.get("wtmcp", {}).get("plugins")
-
-    # Handle None (not present) vs empty list (explicit opt-out)
-    if plugins is None or not isinstance(plugins, list):
-        plugins = []
-
-    if plugin_name not in plugins:
-        utils.info(f"Plugin '{plugin_name}' is not enabled")
-        return
-
-    plugins.remove(plugin_name)
-    if "wtmcp" not in project_config:
-        project_config["wtmcp"] = {}
-    project_config["wtmcp"]["plugins"] = plugins
-
-    utils.save_yaml(project_config_path, project_config)
-    utils.info(f"Plugin '{plugin_name}' disabled in .arkai.yaml")
 
 
 def get_wtmcp_pid_path(port: int) -> str:
@@ -329,17 +127,13 @@ def is_wtmcp_running(port: int | None = None) -> bool:
 def cmd_wtmcp_start(
     path: str | None = None,
     port: int | None = None,
-    enable_plugins: list | None = None,
-    disable_plugins: list | None = None,
     wtmcp_config: str | None = None,
 ) -> None:
-    """Start wtmcp server with project configuration.
+    """Start wtmcp server with the user configuration.
 
     Args:
         path: Override wtmcp binary path from config
         port: Override wtmcp port from config
-        enable_plugins: List of plugins to enable (overrides config)
-        disable_plugins: List of plugins to disable (overrides config)
         wtmcp_config: Override base wtmcp config file path
 
     Raises:
@@ -370,35 +164,6 @@ def cmd_wtmcp_start(
     if workdir:
         workdir = os.path.expanduser(workdir)
 
-    # Build effective plugin list
-    project_config_path = ".arkai.yaml"
-    configured_plugins: list = []
-    if os.path.exists(project_config_path):
-        try:
-            project_config = utils.load_yaml(project_config_path)
-            plugins = project_config.get("wtmcp", {}).get("plugins")
-            if plugins and isinstance(plugins, list):
-                configured_plugins = plugins.copy()
-        except Exception:
-            pass
-
-    # Apply enable/disable overrides
-    effective_plugins = configured_plugins.copy()
-    if enable_plugins:
-        for plugin in enable_plugins:
-            if plugin not in effective_plugins:
-                effective_plugins.append(plugin)
-
-    if disable_plugins:
-        effective_plugins = [p for p in effective_plugins if p not in disable_plugins]
-
-    # Log the effective plugin list
-    if enable_plugins or disable_plugins:
-        if effective_plugins:
-            utils.info(f"Effective plugins: {', '.join(sorted(effective_plugins))}")
-        else:
-            utils.info("No plugins enabled")
-
     utils.info(f"Starting wtmcp server on port {port}...")
 
     # Check port availability
@@ -413,31 +178,19 @@ def cmd_wtmcp_start(
 
     # Determine whether a custom config file needs to be generated.
     # Priority for the base config path: CLI arg > arkai config > default wtmcp config location.
-    # If wtmcp_config is explicitly provided or arkai has plugins to inject, we must write a
-    # merged config so wtmcp picks up the arkai-managed mcp-servers. Otherwise we let wtmcp
-    # use its own defaults (env.d, credentials, etc.) untouched.
+    # When a base config is explicitly provided, it is copied to a generated config file
+    # passed to wtmcp; otherwise we let wtmcp use its own defaults (env.d, credentials,
+    # etc.) untouched.
     explicit_config = wtmcp_config or config.get_config_value(cfg, "wtmcp.config")
 
-    if explicit_config or effective_plugins:
-        if explicit_config:
-            base_wtmcp_config_path = os.path.expanduser(explicit_config)
-        else:
-            base_wtmcp_config_path = os.path.expanduser(
-                os.path.join(utils.get_config_home(), "wtmcp", "config.yaml")
-            )
-
+    if explicit_config:
+        base_wtmcp_config_path = os.path.expanduser(explicit_config)
         merged: dict = {}
         if os.path.exists(base_wtmcp_config_path):
             try:
                 merged = utils.load_yaml(base_wtmcp_config_path) or {}
             except Exception:
                 utils.warn(f"Could not load base wtmcp config from {base_wtmcp_config_path}")
-
-        if "mcp-servers" not in merged:
-            merged["mcp-servers"] = {}
-        for plugin_name in effective_plugins:
-            if plugin_name not in merged["mcp-servers"]:
-                merged["mcp-servers"][plugin_name] = {"command": f"uvx {plugin_name}"}
 
         pid_dir = utils.get_pid_dir()
         generated_config_path: str | None = os.path.join(pid_dir, f"wtmcp-{port}.config.yaml")
@@ -490,9 +243,6 @@ def cmd_wtmcp_start(
         "base_wtmcp_config": base_wtmcp_config_path,
         "wtmcp_config_file": generated_config_path,
         "startup_dir": os.getcwd(),
-        "enable_plugins": enable_plugins or [],
-        "disable_plugins": disable_plugins or [],
-        "effective_plugins": effective_plugins,
     }
     utils.save_yaml(get_wtmcp_state_path(port), state)
 

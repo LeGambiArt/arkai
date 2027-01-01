@@ -114,7 +114,7 @@ configuration.
 ## Documentation
 
 - [User guides](docs/guides) — configuration, models, agents, sandboxing,
-  plugins, the GUI, and RAG.
+  MCP, the GUI, and RAG.
 - [Design documents](docs/design) — architecture and implementation
   details, one feature per document.
 - [Contributing](CONTRIBUTING.md) - guidelines for contributing to the

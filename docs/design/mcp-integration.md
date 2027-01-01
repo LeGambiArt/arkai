@@ -2,19 +2,20 @@
 
 ## Scope
 
-Arkai's MCP integration starts and supervises `wtmcp` for agent sessions
-and can inject selected plugin entries into a generated wtmcp
-configuration. It does not implement MCP protocol handling itself;
-`wtmcp` owns that service.
+Arkai's MCP integration starts and supervises `wtmcp` for agent sessions.
+It does not implement MCP protocol handling itself; `wtmcp` owns that
+service. Plugin selection is owned by wtmcp's own configuration; Arkai
+does not inject or manage plugin entries.
 
 ## Configuration flow
 
 The wtmcp executable, port, working directory, and optional base config
-are resolved from Arkai configuration. Project plugin selections and
-per-run enable/disable overrides are combined. When a base configuration
-or selected plugins need merging, Arkai writes a temporary configuration
-containing the MCP server entries and passes it to wtmcp. With no
-Arkai-specific additions, wtmcp is allowed to use its own configuration
+are resolved from Arkai configuration. The `wtmcp` namespace is
+global-only: it is read from the user configuration file and the built-in
+defaults, and a project `.arkai.yaml` cannot set it. When a base
+configuration is explicitly provided (`--wtmcp-config` or `wtmcp.config`
+in the user config), Arkai copies it to a generated config file passed
+to wtmcp; otherwise wtmcp is allowed to use its own configuration
 defaults.
 
 ## Process lifecycle
@@ -27,9 +28,8 @@ state are cleaned up when the service stops.
 
 ## Implementation map
 
-- CLI and plugin config: `arkai/wtmcp.py`
+- CLI and server lifecycle: `arkai/wtmcp.py`
 - Agent lifecycle integration: `arkai/agent.py`
 - Child supervision: `arkai/wtmcp_supervisor.py`
-- Unit/BDD coverage: `tests/unit/test_wtmcp.py`,
-  `features/wtmcp.feature`, `features/wtmcp_server.feature`
-- User instructions: [MCP plugins](../guides/mcp.md)
+- Unit/BDD coverage: `tests/unit/test_wtmcp.py`, `features/wtmcp_server.feature`
+- User instructions: [MCP integration](../guides/mcp.md)

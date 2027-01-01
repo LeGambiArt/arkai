@@ -1,6 +1,7 @@
-"""Step definitions for wtmcp plugin management features."""
+"""Step definitions for wtmcp server lifecycle features."""
 
 import contextlib
+import os
 import sys
 from io import StringIO
 from unittest.mock import patch
@@ -19,34 +20,47 @@ def _patch_wtmcp_start(context, port):
     if port is not None:
         pid_path = wtmcp.get_wtmcp_pid_path(port)
         context.existing_files.add(pid_path)
-        # context.wtmcp_port_patch = patch.object(wtmcp, "get_wtmcp_port", return_value=port)
-        # context.wtmcp_port_patch.start()
     context.wtmcp_running = True
 
 
 def _patch_wtmcp_stop(context, port):
-    """Mock wtmcp server as running."""
+    """Mock wtmcp server as not running."""
     context.wtmcp_running_patch = patch.object(wtmcp, "is_wtmcp_running", return_value=False)
     context.wtmcp_running_patch.start()
 
-    # Add the PID file with proper path
+    # Remove the PID file with proper path
     if port is not None:
         pid_path = wtmcp.get_wtmcp_pid_path(port)
         context.existing_files.discard(pid_path)
-        # context.wtmcp_port_patch = patch.object(wtmcp, "get_wtmcp_port", return_value=None)
-        # context.wtmcp_port_patch.start()
-    context.wtmcp_running = True
+    context.wtmcp_running = False
 
 
-@given("a valid .arkai.yaml file with plugins {plugins}")  # ty: ignore[call-non-callable]
-def step_valid_config_with_plugins(context, plugins):
-    """Create a valid config file with plugins."""
+@given('a valid .arkai.yaml file with wtmcp plugins "{plugins}"')  # ty: ignore[call-non-callable]
+def step_valid_config_with_wtmcp_plugins(context, plugins):
+    """Create a config file whose wtmcp namespace carries a plugins list.
+
+    The wtmcp namespace is global-only and plugin injection is removed, so
+    these entries must be ignored entirely at load and never reach a
+    generated wtmcp config.
+    """
     context.config_file = ".arkai.yaml"
     plugin_list = [p.strip() for p in plugins.split(",")]
     context.config_data = {
         "agent": {"name": "opencode"},
         "inference": {"model": "test.gguf"},
         "wtmcp": {"plugins": plugin_list},
+    }
+    context.existing_files.add(context.config_file)
+
+
+@given("a valid .arkai.yaml file with invalid wtmcp path")  # ty: ignore[call-non-callable]
+def step_valid_config_with_invalid_wtmcp(context):
+    """Create config with invalid wtmcp path."""
+    context.config_file = ".arkai.yaml"
+    context.config_data = {
+        "agent": {"name": "opencode"},
+        "inference": {"model": "test.gguf"},
+        "wtmcp": {"path": "/nonexistent/wtmcp"},
     }
     context.existing_files.add(context.config_file)
 
@@ -62,20 +76,6 @@ def step_run_arkai_wtmcp(context, cmd):
     sys.stdout = stdout_capture
     sys.stderr = stderr_capture
     context.exit_code = 0
-
-    # Mock wtmcp check output with discovered plugins
-    mock_wtmcp_output = """wtmcp 0.1.8
-discovered plugins: 12
-  - google-drive v0.1.0 (/path/to/plugin)
-  - jira v0.2.0 (/path/to/plugin)
-  - google-docs v0.3.0 (/path/to/plugin)
-  - google-gmail v0.1.0 (/path/to/plugin)
-  - github v0.1.0 (/path/to/plugin)
-  - workspace v0.1.0 (/path/to/plugin)
-  - terminal v0.1.0 (/path/to/plugin)
-
-tool discovery: progressive
-"""
 
     try:
         from unittest.mock import MagicMock
@@ -94,29 +94,18 @@ tool discovery: progressive
 
             mock_result = MagicMock()
             mock_result.returncode = 0
-            mock_result.stdout = mock_wtmcp_output
+            mock_result.stdout = ""
+            mock_result.stderr = ""
             mock_run.return_value = mock_result
 
             mock_proc = MagicMock()
             mock_proc.pid = 9998
             mock_popen.return_value = mock_proc
 
-            if parts[0] == "list":
-                port = None
-                if len(parts) > 1 and parts[1] == "--port" and len(parts) > 2:
-                    port = int(parts[2])
-                wtmcp.cmd_wtmcp_list(port)
-            elif parts[0] == "enable" and len(parts) > 1:
-                plugin_name = parts[1]
-                wtmcp.cmd_wtmcp_enable(plugin_name)
-            elif parts[0] == "disable" and len(parts) > 1:
-                plugin_name = parts[1]
-                wtmcp.cmd_wtmcp_disable(plugin_name)
-            elif parts[0] == "start":
+            if parts[0] == "start":
                 path = None
                 port = None
-                enable_plugins = []
-                disable_plugins = []
+                wtmcp_config = None
 
                 i = 1
                 while i < len(parts):
@@ -126,11 +115,8 @@ tool discovery: progressive
                     elif parts[i] == "--port" and i + 1 < len(parts):
                         port = int(parts[i + 1])
                         i += 2
-                    elif parts[i] == "--enable" and i + 1 < len(parts):
-                        enable_plugins.append(parts[i + 1])
-                        i += 2
-                    elif parts[i] == "--disable" and i + 1 < len(parts):
-                        disable_plugins.append(parts[i + 1])
+                    elif parts[i] == "--wtmcp-config" and i + 1 < len(parts):
+                        wtmcp_config = parts[i + 1]
                         i += 2
                     else:
                         i += 1
@@ -149,12 +135,7 @@ tool discovery: progressive
                 )
 
                 # start server
-                wtmcp.cmd_wtmcp_start(
-                    path,
-                    port,
-                    enable_plugins if enable_plugins else None,
-                    disable_plugins if disable_plugins else None,
-                )
+                wtmcp.cmd_wtmcp_start(path, port, wtmcp_config)
 
                 # update context state after command runs
                 context.wtmcp_should_be_running = True
@@ -196,36 +177,14 @@ tool discovery: progressive
         context.stderr = stderr_capture.getvalue()
 
 
-@then("the project config has plugin {plugin}")  # ty: ignore[call-non-callable]
-def step_check_plugin_enabled(context, plugin):
-    """Check that plugin is in project config."""
-    config_file = context.config_file
-    config = utils.load_yaml(config_file)
-    plugins = config.get("wtmcp", {}).get("plugins", [])
-    plugin = plugin.strip('"')  # Remove quotes from feature syntax
-    assert plugin in plugins, f"Plugin '{plugin}' not found in config. Plugins: {plugins}"
-
-
-@then("the project config does not have plugin {plugin}")  # ty: ignore[call-non-callable]
-def step_check_plugin_disabled(context, plugin):
-    """Check that plugin is not in project config."""
-    config_file = context.config_file
-    config = utils.load_yaml(config_file)
-    plugins = config.get("wtmcp", {}).get("plugins", [])
-    plugin = plugin.strip('"')  # Remove quotes from feature syntax
-    assert plugin not in plugins, f"Plugin '{plugin}' found in config but should be removed"
-
-
-@given("a valid .arkai.yaml file with invalid wtmcp path")  # ty: ignore[call-non-callable]
-def step_valid_config_with_invalid_wtmcp(context):
-    """Create config with invalid wtmcp path."""
-    context.config_file = ".arkai.yaml"
-    config_data = {
-        "agent": {"name": "opencode"},
-        "inference": {"model": "test.gguf"},
-        "wtmcp": {"plugins": ["workspace"], "path": "/nonexistent/wtmcp"},
-    }
-    utils.save_yaml(context.config_file, config_data)
+@then('no generated wtmcp config contains "{text}"')  # ty: ignore[call-non-callable]
+def step_no_generated_config_contains(context, text):
+    """No wtmcp config file generated by this run contains the given text."""
+    pid_dir = utils.get_pid_dir()
+    for filename in os.listdir(pid_dir):
+        if filename.endswith(".config.yaml"):
+            with open(os.path.join(pid_dir, filename)) as f:
+                assert text not in f.read(), f"{text} leaked into {filename}"
 
 
 @given("the wtmcp server is not running")  # ty: ignore[call-non-callable]

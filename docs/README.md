@@ -10,7 +10,7 @@ use and feature design.
 - [Models and inference](guides/models-and-inference.md)
 - [Running agents and sessions](guides/agents.md)
 - [Cloud providers](guides/cloud-providers.md)
-- [MCP plugins](guides/mcp.md)
+- [MCP integration](guides/mcp.md)
 - [GUI browser session server](guides/gui.md)
 - [Sandboxing](guides/sandboxing.md)
 - [RAG](guides/rag.md)

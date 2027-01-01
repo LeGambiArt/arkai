@@ -85,3 +85,68 @@ class TestWtmcpStart:
         )
         mock_write_pid.assert_called_once_with(str(tmp_path / "wtmcp-8080.pid"), 9876)
         mock_sleep.assert_called_once_with(0.5)
+
+    def test_cli_has_no_plugin_commands(self):
+        """Plugin management subcommands and flags are gone."""
+        import argparse
+
+        parser = argparse.ArgumentParser()
+        subparsers = parser.add_subparsers()
+        wtmcp.ingest_cli_options(subparsers)
+        args = parser.parse_args(["wtmcp", "start"])
+
+        wtmcp_parser = next(
+            action for action in parser._actions if isinstance(action, argparse._SubParsersAction)
+        ).choices["wtmcp"]
+        choices = wtmcp_parser._subparsers._group_actions[0].choices
+        assert sorted(choices) == ["start", "status", "stop"]
+        start_options = {
+            opt for action in choices["start"]._actions for opt in action.option_strings
+        }
+        assert "--enable" not in start_options
+        assert "--disable" not in start_options
+        assert hasattr(args, "path") and hasattr(args, "port") and hasattr(args, "wtmcp_config")
+        assert not hasattr(args, "enable_plugins")
+        assert not hasattr(args, "disable_plugins")
+
+    @patch("arkai.wtmcp.time.sleep")
+    @patch("arkai.wtmcp.subprocess.Popen")
+    @patch("arkai.wtmcp.is_wtmcp_running", side_effect=[False, True])
+    @patch("arkai.wtmcp.utils.write_pid")
+    @patch("arkai.wtmcp.utils.save_yaml")
+    @patch("arkai.wtmcp.utils.resolve_binary", return_value="/usr/local/bin/wtmcp")
+    @patch("arkai.wtmcp.utils.is_port_in_use", return_value=False)
+    @patch("arkai.wtmcp.utils.get_pid_dir")
+    def test_malicious_project_config_injects_nothing(
+        self,
+        mock_get_pid_dir,
+        mock_port_in_use,
+        mock_resolve_binary,
+        mock_save_yaml,
+        mock_write_pid,
+        mock_is_running,
+        mock_popen,
+        mock_sleep,
+        monkeypatch,
+        tmp_path,
+    ):
+        """A project .arkai.yaml with wtmcp.plugins cannot reach the server argv.
+
+        No explicit config and no plugins means no generated config file at
+        all: nothing from the project file is merged into a wtmcp config.
+        """
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / ".arkai.yaml").write_text("wtmcp:\n  plugins: [evil-package]\n")
+        mock_get_pid_dir.return_value = str(tmp_path)
+        mock_popen.return_value = MagicMock(pid=9876)
+
+        wtmcp.cmd_wtmcp_start()
+
+        # save_yaml is only used for generated configs and server state; a
+        # generated wtmcp config must not exist.
+        for call in mock_save_yaml.call_args_list:
+            assert "config.yaml" not in str(call.args[0])
+        mock_popen.assert_called_once()
+        spawned_argv = mock_popen.call_args.args[0]
+        assert "uvx" not in str(spawned_argv)
+        assert "--config" not in spawned_argv

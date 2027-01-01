@@ -28,7 +28,7 @@ Use `--help` for the available options. Common overrides include
 and `--cwd`. Disabling sandboxing removes that execution boundary; do so
 only when appropriate for the workspace. `--force-sandbox` requires the
 boundary when the configuration disables it. See [sandboxing](sandboxing.md)
-and [MCP plugins](mcp.md) for details.
+and [MCP integration](mcp.md) for details.
 
 ## Sessions
 
