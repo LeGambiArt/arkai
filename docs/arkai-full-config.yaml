@@ -6,11 +6,32 @@
 # in commented examples must be replaced when enabling a setting that requires it.
 # Values follow arkai/config.py defaults. `arkai config init` currently seeds
 # sandbox.cpus as 200 instead of the runtime default 2; see the inline note.
+#
+# SECURITY: a project .arkai.yaml is treated as untrusted input. Three
+# mechanisms protect the host:
+# - Global-only namespaces (`server`, `wtmcp`, `vectordb`) are ignored in a
+#   project file (with a warning) and taken from the user config only; the
+#   one exception is `vectordb.database_dir`, which a project may set when
+#   it resolves inside the project directory.
+# - Global-only keys (`agent.path`, `inference.path`,
+#   `inference.splash.installation_root`, `inference.splash.python_path`,
+#   `sandbox.path`, and the `path` of every sandbox profile) name
+#   executables and are likewise ignored in a project file.
+# - Trust-gated keys (`inference.model`, `rag.embedding_model`) may be
+#   selected by a project only after the user allows them: the value must
+#   appear in the matching `*_allowlist` below (or match the user config's
+#   own value, or a built-in default). The first time an unknown value is
+#   selected interactively, Arkai asks whether to trust it permanently and
+#   records the answer in the user config; otherwise it is ignored with a
+#   warning.
+# Project-defined sandbox volumes are mounted read-only unless the read-write
+# entry is trusted the same way (`sandbox.volume_allowlist`); untrusted
+# read-write mounts are demoted to read-only with a warning.
 
 agent:
   name: opencode # Default agent: opencode, crush, claude, codex, pi, or omp.
   # mode: local # Default: local inference; set to cloud to use agent.cloud.default.
-  # path: null # Default: use the selected agent's executable name from PATH.
+  # path: null # Global-only (executable path). Default: use the selected agent's executable name from PATH; ignored in a project .arkai.yaml.
   # mcp: true # Default: start wtmcp for agent launches.
   # theme: null # Default: no theme override; sets the theme name for Pi (--use-theme) and OpenCode (inline cli.json theme.name).
   # GUI-launched sessions default pi, opencode, and omp to the terminal/system appearance of the resolved GUI theme (startup only; create a new session after toggling the GUI theme).
@@ -54,7 +75,11 @@ inference:
   # enabled: true # Default: start inference when needed; false errors if it is not already running.
   backend: llama-cpp # Default backend: llama-cpp, mlx, splash, or strata.
   # model: null # Default: unset; set this or pass --model. Strata uses strata:family:size (or family:size / a catalog ID).
-  # path: null # Default: backend executable; Splash/Strata prefer Arkai's managed install.
+  # A project .arkai.yaml may select a model only when the value is trusted
+  # (in inference.model_allowlist below, equal to the user config's model, or
+  # accepted at the interactive trust prompt); untrusted values are ignored.
+  # model_allowlist: [] # User-config trust list for project-selected models; e.g. [hf:org/model-GGUF].
+  # path: null # Global-only (executable path). Default: backend executable; Splash/Strata prefer Arkai's managed install; ignored in a project .arkai.yaml.
   # port: 8081 # Default inference API port.
   # gpu_layers: -1 # Default: offload all supported layers; Strata requires -1.
   # context_size: 65536 # Default context size in tokens; accepts k/m suffixes.
@@ -90,20 +115,22 @@ inference:
   #   default_reasoning_effort: none # Default; supports none/minimal/low/medium/high/xhigh/max.
   #   hub_cache: null # Default: ~/.local/share/arkai/models/splash/hub.
   #   weight_cache: null # Default: ~/.local/share/arkai/models/splash/weights.
-  #   installation_root: null # Default: prefer Arkai's managed 'tools install splash', then discover the supported Splash installation.
-  #   python_path: null # Default: use Splash's bundled Python executable.
+  #   installation_root: null # Global-only (executable root). Default: prefer Arkai's managed 'tools install splash', then discover the supported Splash installation; ignored in a project .arkai.yaml.
+  #   python_path: null # Global-only (interpreter path). Default: use Splash's bundled Python executable; ignored in a project .arkai.yaml.
 
+# Global-only namespace. Set wtmcp keys in the user config file; a project
+# .arkai.yaml with `wtmcp:` keys is ignored (with a warning) by `arkai config
+# validate` and when the effective configuration is built.
 wtmcp: {} # Default mapping; replace {} with entries from the commented block to override.
 #   enabled: true # Default; set false to skip starting wtmcp and MCP agent configuration.
 #   path: wtmcp # Default executable name.
 #   port: 8080 # Default MCP server port.
 #   workdir: null # Default: let wtmcp choose its working directory.
 #   config: null # Default: use wtmcp's normal config; optionally set a base config path.
-#   plugins: [] # Default: no injected entries; a non-empty list is read from project .arkai.yaml.
 
-# Global-only keys. Set them in the user config file; a project .arkai.yaml
-# with `server:` keys is ignored (with a warning) by `arkai config validate` and those keys are
-# ignored when the effective configuration is built.
+# Global-only namespace. Set server keys in the user config file; a project
+# .arkai.yaml with `server:` keys is ignored (with a warning) by `arkai config
+# validate` and when the effective configuration is built.
 server: {} # Default mapping; replace {} with entries from the commented block to override.
 # server:
 #   enabled: true # Default; set false to refuse `arkai server start`.
@@ -114,20 +141,27 @@ sandbox: {} # Default mapping; replace {} with entries from the commented block 
 # sandbox:
 #   enabled: true # Default: sandbox agent launches; false disables the sandbox.
 #   disable: false # (DEPRECATED) Legacy inverse of enabled; true disables the sandbox.
-#   path: arapuca # Default sandbox executable name.
+#   path: arapuca # Global-only (executable path). Default sandbox executable name; ignored in a project .arkai.yaml.
 #   memory_mb: 2048 # Default memory limit in MiB.
 #   cpus: 2 # Runtime default CPU limit. `arkai config init` currently writes 200.
 #   pids: 256 # Default process limit.
 #   timeout: 0 # Default: no timeout.
 #   active_profile: null # Default: use root sandbox values.
-#   volume: [] # Default: no additional mounts; entries may end in :ro.
+#   volume: [] # Default: no additional mounts; entries may end in :ro. Project-defined
+#     # volumes are read-only by default: a read-write entry is kept only when it is
+#     # trusted (in sandbox.volume_allowlist, equal to a user-config sandbox.volume
+#     # entry, or accepted at the interactive trust prompt); otherwise it is
+#     # demoted to :ro with a warning.
 #   environment: null # Default: no additional sandbox environment variables.
+#   volume_allowlist: [] # User-config trust list for project-defined read-write mounts; e.g. ['~/data'].
   #   profiles: {} # Default: none; replace {} with named profiles to configure them.
 #   # Profiles inherit sandbox.path when path is omitted. Other omitted
-#   # profile values use the defaults shown here.
+#   # profile values use the defaults shown here. A project .arkai.yaml cannot
+#   # set a profile's path (executable) or keep read-write volumes untrusted;
+#   # the same volume rules as the root apply.
 #   profiles:
 #     <profile-name>:
-#       path: null # Default: inherit sandbox.path, then fall back to arapuca.
+#       path: null # Global-only. Default: inherit sandbox.path, then fall back to arapuca; ignored in a project .arkai.yaml.
 #       memory_mb: 2048
 #       cpus: 2
 #       pids: 256
@@ -135,19 +169,28 @@ sandbox: {} # Default mapping; replace {} with entries from the commented block 
 #       volume: []
 #       environment: null
 
+# Global-only namespace. Set vectordb keys in the user config file; a project
+# .arkai.yaml with `vectordb:` keys is ignored (with a warning) by `arkai config
+# validate` and when the effective configuration is built. Exception: a project
+# may set `vectordb.database_dir` when the path resolves inside the project
+# directory; a database_dir outside the project is ignored.
 vectordb: {} # Default mapping; replace {} with entries from the commented block to override.
 # vectordb:
 #   vendor: qdrant # Vector database vendor: qdrant (default) or chromadb.
 #   engine: auto # Container engine: auto (podman, then Apple container, then docker), podman, apple, or docker.
 #   port: 8082 # Default host port published for the vectordb container.
 #   image: null # Default: per-vendor image (docker.io/qdrant/qdrant:latest or docker.io/chromadb/chroma:latest).
-#   database_dir: null # Default: ~/.local/share/arkai/<vendor> (e.g. qdrant, chromadb).
+#   database_dir: null # Default: ~/.local/share/arkai/<vendor> (e.g. qdrant, chromadb). Project-settable only inside the project directory.
 
 rag: {} # Default mapping; replace {} with entries from the commented block to override.
 # rag:
 #   chunk_size: 512 # Default document chunk size.
 #   chunk_overlap: 50 # Default overlap; must be less than chunk_size.
-#   embedding_model: null # Default: all-MiniLM-L6-v2.
+#   embedding_model: null # Default: all-MiniLM-L6-v2. Trust-gated: a project .arkai.yaml
+#     # may select a model only when the value is trusted (in rag.embedding_model_allowlist,
+#     # equal to the user config's embedding_model, a built-in default, or accepted at the
+#     # interactive trust prompt); untrusted values are ignored.
+#   embedding_model_allowlist: [] # User-config trust list for project-selected embedding models; e.g. [sentence-transformers/all-MiniLM-L12-v2].
 #   max_search_results: 15 # Default number of passages retrieved.
 
 skills: {} # Default mapping; replace {} with entries from the commented block to override.

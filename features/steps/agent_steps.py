@@ -1640,13 +1640,23 @@ def step_prepare_pi_prompt_test(context):
     pid_dir = home / ".local" / "state" / "arkai"
     pid_dir.mkdir(parents=True)
     (pid_dir / "inference.pid").write_text(f"{os.getpid()}\n", encoding="utf-8")
-    (workdir / ".arkai.yaml").write_text(
+
+    # `agent.path` is global-only and `inference.model` is trust-gated, so the
+    # fake Pi executable and the test model must live in the user config for
+    # the isolated HOME of this subprocess.
+    user_config_dir = home / ".config" / "arkai"
+    user_config_dir.mkdir(parents=True)
+    (user_config_dir / "arkai.yaml").write_text(
         json.dumps(
             {
                 "agent": {"name": "pi", "path": str(agent_path), "mcp": True},
-                "inference": {"model": "test.gguf"},
+                "inference": {"model_allowlist": ["test.gguf"]},
             }
         ),
+        encoding="utf-8",
+    )
+    (workdir / ".arkai.yaml").write_text(
+        json.dumps({"agent": {"name": "pi"}, "inference": {"model": "test.gguf"}}),
         encoding="utf-8",
     )
 

@@ -3,11 +3,33 @@
 Arkai reads YAML configuration from built-in defaults, the user
 configuration, and (when present) `.arkai.yaml` in the current project.
 Project values override user values; command-line options override
-configuration for that invocation. The `server.*` namespace (the GUI server
-`enabled`, `port` and `cache_credentials`) is the exception: it is global-only,
-read from the user configuration file and the built-in defaults. Project
-`server.*` keys are ignored (with a warning) by `arkai config validate`, and the
-project-scope editors ignore and strip them.
+configuration for that invocation. A project `.arkai.yaml` is treated as
+untrusted input, so some keys are reserved for the user configuration file
+(`~/.config/arkai/arkai.yaml`):
+
+- **Global-only namespaces** — `server.*`, `wtmcp.*`, and `vectordb.*` are
+  read from the user configuration file and the built-in defaults. Project
+  values are ignored (with a warning) by `arkai config validate`, and the
+  project-scope editors ignore and strip them. One exception: a project may
+  set `vectordb.database_dir` when the path resolves inside the project
+  directory.
+- **Global-only keys** — `agent.path`, `inference.path`,
+  `inference.splash.installation_root`, `inference.splash.python_path`,
+  `sandbox.path`, and the `path` of every sandbox profile name executables
+  and are ignored in a project file the same way.
+- **Trust-gated keys** — `inference.model` and `rag.embedding_model` may be
+  selected by a project only when the value is trusted: it appears in the
+  matching user-config allowlist (`inference.model_allowlist`,
+  `rag.embedding_model_allowlist`), equals the user configuration's own
+  value, or is a built-in default. The first time an unknown value is
+  selected interactively, Arkai asks whether to trust it permanently and
+  records the answer in the user allowlist; otherwise the value is ignored
+  with a warning.
+- **Read-write mounts** — project-defined `sandbox.volume` entries (and
+  profile volumes) are mounted read-only unless the read-write entry is
+  trusted (`sandbox.volume_allowlist`, a user-config `sandbox.volume` entry,
+  or the interactive trust prompt); untrusted read-write mounts are demoted
+  to read-only with a warning.
 
 - User configuration: `~/.config/arkai/arkai.yaml`
 - Project configuration: `.arkai.yaml`
@@ -148,28 +170,27 @@ again.
 | `agent.mcp` | Whether agent launches start the configured MCP integration; defaults to enabled. |
 | `inference.enabled` | Set `false` to keep Arkai from starting the inference engine; defaults to `true`. |
 | `inference.backend` | `llama-cpp` (default), `mlx`, `splash`, or `strata`. |
-| `inference.model` | Model reference or a name in `inference.profiles`. |
+| `inference.model` | Model reference or a name in `inference.profiles`. Trust-gated in a project file (`inference.model_allowlist`). |
 | `inference.profiles` | Mapping of profile names to a model and optional sampling settings. |
-| `inference.path` | Optional executable path for the selected backend. |
+| `inference.path` | Optional executable path for the selected backend. Global-only. |
 | `inference.port` | Local inference port; defaults to `8081`. |
 | `inference.gpu_layers` | GPU layers for backends that support the setting; defaults to `-1` (all). |
 | `inference.context_size` | Context window; accepts a positive integer or `k`/`m` suffix. |
 | `inference.startup_timeout` | Readiness timeout in seconds; defaults to `600`. |
-| `wtmcp.enabled` | Set `false` to skip starting wtmcp and MCP agent configuration; defaults to `true`. |
-| `wtmcp.path`, `wtmcp.port` | MCP server executable and port; default port is `8080`. |
-| `wtmcp.workdir`, `wtmcp.config` | Optional working directory and base wtmcp config path. |
-| `wtmcp.plugins` | Project-level plugin entries injected into the wtmcp config. |
+| `wtmcp.enabled` | Set `false` to skip starting wtmcp and MCP agent configuration; defaults to `true`. Global-only. |
+| `wtmcp.path`, `wtmcp.port` | MCP server executable and port; default port is `8080`. Global-only. |
+| `wtmcp.workdir`, `wtmcp.config` | Optional working directory and base wtmcp config path. Global-only. |
 | `server.enabled` | Set `false` to refuse `arkai server start`; defaults to `true`. Global-only. |
 | `server.port` | GUI server port; defaults to `8765`. Global-only. |
 | `server.cache_credentials` | Cache cloud-provider keychain credentials in the GUI server's memory for the lifetime of the process (never written to disk); defaults to `true`. Set `false` to prompt on every session. Global-only. |
 | `sandbox.enabled` | Set `false` to launch agents without the arapuca sandbox; defaults to `true`. |
 | `sandbox.disable` | Legacy inverse of `sandbox.enabled`; `true` also disables the sandbox. |
-| `sandbox.path` | `arapuca` executable path. |
-| `sandbox.profiles` | Named resource, volume, and environment presets for sandbox runs. |
+| `sandbox.path` | `arapuca` executable path. Global-only. |
+| `sandbox.profiles` | Named resource, volume, and environment presets for sandbox runs. Profile `path` is global-only. |
 | `sandbox.active_profile` | Profile selected for agent launches unless overridden with `--sandbox`. |
-| `sandbox.volume`, `sandbox.environment` | Root-level extra mounts and environment values. |
-| `vectordb.*` | ChromaDB executable, port, and data directory. |
-| `rag.*` | Document chunking, embedding model, and retrieval defaults. |
+| `sandbox.volume`, `sandbox.environment` | Root-level extra mounts and environment values. Project volumes are read-only unless rw is trusted (`sandbox.volume_allowlist`). |
+| `vectordb.*` | Vector database vendor, engine, executable, port, and data directory. Global-only, except `database_dir` inside the project directory. |
+| `rag.*` | Document chunking, embedding model, and retrieval defaults. `rag.embedding_model` is trust-gated in a project file (`rag.embedding_model_allowlist`). |
 
 Sampling settings (`temperature`, `top_p`, `top_k`, `min_p`,
 `presence_penalty`, `frequency_penalty`, and `repetition_penalty`) can be

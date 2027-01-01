@@ -42,6 +42,24 @@ Feature: Configuration Management
     Then the exit code is 0
     And the error contains "server.port is a global setting"
 
+  Scenario: Project validate warns about executable paths and wtmcp keys but succeeds
+    Given a project .arkai.yaml file with host-compromising keys
+    When I run "arkai config validate"
+    Then the exit code is 0
+    And the error contains "sandbox.path is a global setting"
+    And the error contains "agent.path is a global setting"
+    And the error contains "inference.path is a global setting"
+    And the error contains "wtmcp.plugins is a global setting"
+    And the error contains "vectordb.database_dir is a global setting"
+
+  Scenario: Effective config ignores untrusted project values
+    Given a project .arkai.yaml file with host-compromising keys
+    And the user configuration file is loaded for this project
+    Then the effective sandbox path is "arapuca"
+    And the effective config has no wtmcp plugins
+    And the effective config has no inference model from the project
+    And the effective sandbox volumes are read-only
+
   Scenario: Global validate accepts server keys
     Given a global config file with server keys
     When I run "arkai config validate --file /Home/User/.config/arkai/arkai.yaml"

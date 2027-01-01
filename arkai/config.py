@@ -151,19 +151,42 @@ def ingest_cli_options(subparsers: argparse._SubParsersAction) -> None:
     )
 
 
-# Keys in this subtree belong to the machine that hosts the Arkai GUI and
-# agent daemon, not to any project, so a project `.arkai.yaml` may not set
-# them: project values are dropped when the effective configuration is built,
-# and `arkai config validate` warns but does not reject them. They stay
-# editable in the user (global) configuration file.
-GLOBAL_ONLY_NAMESPACES: tuple[str, ...] = ("server",)
+# Keys in these subtrees belong to the machine that hosts the Arkai GUI,
+# agent daemon, MCP server, and container engine, not to any project, so a
+# project `.arkai.yaml` may not set them: project values are dropped when the
+# effective configuration is built, and `arkai config validate` warns but does
+# not reject them. They stay editable in the user (global) configuration file.
+# One exception, enforced separately: `vectordb.database_dir` may be set by a
+# project when it resolves inside the project directory.
+GLOBAL_ONLY_NAMESPACES: tuple[str, ...] = ("server", "wtmcp", "vectordb")
 
+# Individual keys that name executables or otherwise act with the user's own
+# privileges. A project `.arkai.yaml` cannot set them even inside otherwise
+# project-settable namespaces; project values are dropped at load and warned
+# about by `arkai config validate`.
+GLOBAL_ONLY_KEYS: tuple[str, ...] = (
+    "agent.path",
+    "inference.path",
+    "inference.splash.installation_root",
+    "inference.splash.python_path",
+    "sandbox.path",
+)
 
-def _strip_global_only(cfg: dict, namespaces: tuple[str, ...] = GLOBAL_ONLY_NAMESPACES) -> dict:
-    """Drop global-only namespaces from a configuration layer in place."""
-    for namespace in namespaces:
-        cfg.pop(namespace, None)
-    return cfg
+# Project-settable keys whose value must be trusted by the user before use
+# (model references reach download-and-load flows). Maps the project key to
+# the allowlist key in the USER configuration file.
+TRUST_GATED_KEYS: dict[str, str] = {
+    "inference.model": "inference.model_allowlist",
+    "rag.embedding_model": "rag.embedding_model_allowlist",
+}
+
+# Embedding models that ship with Arkai and are always allowed without
+# an explicit user allowlist entry.
+BUILTIN_EMBEDDING_MODELS: tuple[str, ...] = ("all-MiniLM-L6-v2",)
+
+# User-config allowlist key admitting project-defined read-write mounts;
+# project volumes are read-only by default.
+SANDBOX_VOLUME_ALLOWLIST_KEY = "sandbox.volume_allowlist"
 
 
 def _global_only_keys_present(cfg: dict) -> list[str]:
@@ -188,20 +211,287 @@ def _global_only_keys_present(cfg: dict) -> list[str]:
     return keys
 
 
+def _pop_dotted(cfg: dict, dotted: str) -> None:
+    """Remove a dotted key from nested dicts when its parents exist."""
+    parent, _, leaf = dotted.rpartition(".")
+    node = cfg
+    for part in parent.split(".") if parent else []:
+        if not isinstance(node, dict):
+            return
+        node = node.get(part)  # type: ignore[assignment]
+        if not isinstance(node, dict):
+            return
+    if isinstance(node, dict):
+        node.pop(leaf, None)
+
+
+def _get_dotted(cfg: dict, dotted: str):
+    """Return the value at a dotted key, or None when any parent is missing."""
+    node: Any = cfg
+    for part in dotted.split("."):
+        if not isinstance(node, dict):
+            return None
+        node = node.get(part)
+    return node
+
+
+def _database_dir_in_project(value, project_dir: str | None) -> bool:
+    """Whether a project-set vectordb.database_dir resolves inside project_dir.
+
+    Relative paths anchor to project_dir, so the project cannot reach the
+    CWD outside its own tree.
+    """
+    if not isinstance(value, str) or not value.strip() or project_dir is None:
+        return False
+    expanded = os.path.expanduser(value.strip())
+    root = os.path.realpath(project_dir)
+    anchored = expanded if os.path.isabs(expanded) else os.path.join(root, expanded)
+    resolved = os.path.realpath(anchored)
+    return resolved == root or resolved.startswith(root + os.sep)
+
+
+def _strip_global_only(
+    cfg: dict,
+    namespaces: tuple[str, ...] = GLOBAL_ONLY_NAMESPACES,
+    project_dir: str | None = None,
+) -> dict:
+    """Drop global-only namespaces from a configuration layer in place.
+
+    A project `vectordb.database_dir` that resolves inside project_dir is
+    exempt and kept as the only surviving vectordb key.
+    """
+    exempt_database_dir = None
+    if "vectordb" in namespaces:
+        vectordb = cfg.get("vectordb")
+        if isinstance(vectordb, dict) and _database_dir_in_project(
+            vectordb.get("database_dir"), project_dir
+        ):
+            exempt_database_dir = vectordb.get("database_dir")
+    for namespace in namespaces:
+        cfg.pop(namespace, None)
+    if exempt_database_dir is not None:
+        cfg["vectordb"] = {"database_dir": exempt_database_dir}
+    return cfg
+
+
+def _project_denied_conflicts(cfg: dict, project_dir: str | None) -> list[str]:
+    """Dotted keys a project layer may not keep, present in cfg.
+
+    Mirrors `_strip_project_denied_keys`: global-only keys, sandbox profile
+    `path` overrides, and a `vectordb.database_dir` outside project_dir.
+    """
+    keys: list[str] = [key for key in GLOBAL_ONLY_KEYS if _get_dotted(cfg, key) is not None]
+    profiles = _get_dotted(cfg, "sandbox.profiles")
+    if isinstance(profiles, dict):
+        for name, profile in profiles.items():
+            if isinstance(profile, dict) and "path" in profile:
+                keys.append(f"sandbox.profiles.{name}.path")
+    database_dir = _get_dotted(cfg, "vectordb.database_dir")
+    if database_dir is not None and not _database_dir_in_project(database_dir, project_dir):
+        keys.append("vectordb.database_dir")
+    return keys
+
+
+def _strip_project_denied_keys(cfg: dict, project_dir: str | None) -> dict:
+    """Drop project-forbidden keys from a project layer in place.
+
+    Removes GLOBAL_ONLY_KEYS, the `path` override of every sandbox profile,
+    and a `vectordb.database_dir` that does not resolve inside project_dir.
+    """
+    for dotted in GLOBAL_ONLY_KEYS:
+        _pop_dotted(cfg, dotted)
+    sandbox = cfg.get("sandbox")
+    profiles = sandbox.get("profiles") if isinstance(sandbox, dict) else None
+    if isinstance(profiles, dict):
+        for profile in profiles.values():
+            if isinstance(profile, dict):
+                profile.pop("path", None)
+    if not _database_dir_in_project(_get_dotted(cfg, "vectordb.database_dir"), project_dir):
+        _pop_dotted(cfg, "vectordb.database_dir")
+    return cfg
+
+
+def _user_config_path() -> str:
+    """Path of the user (global) configuration file."""
+    return os.path.join(utils.get_config_home(), "arkai.yaml")
+
+
+def load_user_config() -> dict:
+    """Load the user (global) configuration file; empty dict when absent."""
+    path = _user_config_path()
+    if not os.path.exists(path):
+        return {}
+    loaded = utils.load_yaml(path) or {}
+    return loaded if isinstance(loaded, dict) else {}
+
+
+def _user_config_value(user_config: dict, dotted: str):
+    """Read a dotted key from a user config layer of unknown shape."""
+    node: Any = user_config
+    for part in dotted.split("."):
+        if not isinstance(node, dict):
+            return None
+        node = node.get(part)
+    return node
+
+
+def _persist_to_user_allowlist(allowlist_key: str, value: str) -> None:
+    """Append value to an allowlist in the user config file.
+
+    Reads the user file fresh and writes back only that allowlist entry, so
+    concurrent edits to other keys are preserved.
+    """
+    from arkai import utils as _utils
+
+    path = _user_config_path()
+    fresh = load_user_config()
+    parent, _, leaf = allowlist_key.rpartition(".")
+    node = fresh
+    for part in parent.split(".") if parent else []:
+        child = node.get(part)
+        if not isinstance(child, dict):
+            child = {}
+            node[part] = child
+        node = child
+    entries = node.get(leaf)
+    if not isinstance(entries, list):
+        entries = []
+    if value not in entries:
+        entries.append(value)
+    node[leaf] = entries
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    _utils.save_yaml(path, fresh)
+
+
+def _prompt_trust(message: str) -> bool:
+    """Ask the user for a persistent trust decision; False when non-interactive."""
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        return False
+    try:
+        answer = input(f"{message} [y/N] ").strip().lower()
+    except EOFError:
+        return False
+    return answer in ("y", "yes")
+
+
+def is_model_value_allowed(
+    user_config: dict,
+    allowlist_key: str,
+    value: str,
+    builtin: tuple[str, ...] | None = None,
+) -> bool:
+    """Whether a project-selected model value is trusted by the user config.
+
+    Trusted when the value is in the user allowlist for the key, equals the
+    user config's own value for that key, or is one of the built-in models.
+    """
+    if not isinstance(user_config, dict):
+        return False
+    if builtin and value in builtin:
+        return True
+    entries = _user_config_value(user_config, allowlist_key)
+    if isinstance(entries, list) and value in entries:
+        return True
+    own = _user_config_value(user_config, allowlist_key[: -len("_allowlist")])
+    return own == value
+
+
+def _apply_trust_gates(project_config: dict, user_config: dict, project_dir: str | None) -> dict:
+    """Enforce TRUST_GATED_KEYS on a project layer in place.
+
+    A project-selected model value is kept when trusted by the user config
+    (allowlist, own value, or builtin); otherwise the user is prompted once
+    and a persistent approval is saved to the user allowlist. Untrusted and
+    unapproved values are dropped with a warning.
+    """
+    project_path = os.path.join(project_dir, ".arkai.yaml") if project_dir else ".arkai.yaml"
+    for key, allowlist_key in TRUST_GATED_KEYS.items():
+        value = _user_config_value(project_config, key)
+        if not isinstance(value, str) or not value.strip():
+            continue
+        builtin = BUILTIN_EMBEDDING_MODELS if key == "rag.embedding_model" else None
+        if is_model_value_allowed(user_config, allowlist_key, value, builtin):
+            continue
+        if _prompt_trust(
+            f"The project configuration at {project_path} selects {key} '{value}'.\n"
+            f"Allow this selection permanently (added to {allowlist_key} in the user config)?"
+        ):
+            _persist_to_user_allowlist(allowlist_key, value)
+            continue
+        utils.warn(f"{key} value from the project .arkai.yaml is not trusted; it is ignored")
+        _pop_dotted(project_config, key)
+    return project_config
+
+
+def _gate_project_volumes(project_config: dict, user_config: dict, project_dir: str | None) -> dict:
+    """Demote untrusted read-write project volumes to read-only mounts.
+
+    `:ro` entries pass unchanged. An rw entry is kept only when the exact
+    entry is trusted by the user config (sandbox.volume_allowlist or one of
+    the user's own sandbox.volume entries) or approved at a one-time prompt;
+    otherwise it is demoted to `<path>:ro` with a warning.
+    """
+    project_path = os.path.join(project_dir, ".arkai.yaml") if project_dir else ".arkai.yaml"
+    allowlist = _user_config_value(user_config, SANDBOX_VOLUME_ALLOWLIST_KEY)
+    allowlist = allowlist if isinstance(allowlist, list) else []
+    user_volumes = _user_config_value(user_config, "sandbox.volume")
+    user_volumes = user_volumes if isinstance(user_volumes, list) else []
+
+    def gate(entries) -> None:
+        if not isinstance(entries, list):
+            return
+        for index, entry in enumerate(entries):
+            if not isinstance(entry, str):
+                continue
+            path, separator, flag = entry.partition(":")
+            if separator and flag == "ro":
+                continue
+            if entry in allowlist or entry in user_volumes:
+                continue
+            if _prompt_trust(
+                f"The project configuration at {project_path} mounts {entry} read-write.\n"
+                f"Allow this mount permanently (added to {SANDBOX_VOLUME_ALLOWLIST_KEY} "
+                "in the user config)?"
+            ):
+                _persist_to_user_allowlist(SANDBOX_VOLUME_ALLOWLIST_KEY, entry)
+                continue
+            utils.warn(
+                f"{entry} from the project .arkai.yaml is not trusted read-write; "
+                "mounting it read-only"
+            )
+            entries[index] = f"{path}:ro"
+
+    sandbox = project_config.get("sandbox")
+    if isinstance(sandbox, dict):
+        gate(sandbox.get("volume"))
+        profiles = sandbox.get("profiles")
+        if isinstance(profiles, dict):
+            for profile in profiles.values():
+                if isinstance(profile, dict):
+                    gate(profile.get("volume"))
+    return project_config
+
+
 def load_config(project_dir: str | None = ".") -> dict:
     """Load configuration from user and project, merge, return combined config.
 
     Precedence: defaults < user config < project config. If project_dir is None,
-    project configuration is ignored. Global-only namespaces (`server`) are
-    taken exclusively from the user config and defaults.
+    project configuration is ignored. Global-only namespaces (`server`,
+    `wtmcp`, `vectordb`), global-only keys (executable paths), and trust-gated
+    model selections are enforced on the project layer: untrusted project
+    values are dropped (or demoted, for read-write volumes) with a warning,
+    and the user config and defaults prevail.
     """
     # Start with defaults (deep copy to prevent mutation of module-level DEFAULTS)
     config = copy.deepcopy(DEFAULTS)
 
     # Load user config if exists
-    user_config_path = os.path.join(utils.get_config_home(), "arkai.yaml")
+    user_config: dict = {}
+    user_config_path = _user_config_path()
     if os.path.exists(user_config_path):
         user_config = utils.load_yaml(user_config_path) or {}
+        if not isinstance(user_config, dict):
+            user_config = {}
         config = utils.merge_configs(config, user_config)
 
     # Load project config if exists
@@ -210,7 +500,12 @@ def load_config(project_dir: str | None = ".") -> dict:
         if os.path.exists(project_config_path):
             project_config = utils.load_yaml(project_config_path) or {}
             if isinstance(project_config, dict):
-                project_config = _strip_global_only(copy.deepcopy(project_config))
+                project_config = _strip_global_only(
+                    copy.deepcopy(project_config), project_dir=project_dir
+                )
+                project_config = _strip_project_denied_keys(project_config, project_dir)
+                project_config = _gate_project_volumes(project_config, user_config, project_dir)
+                project_config = _apply_trust_gates(project_config, user_config, project_dir)
             config = utils.merge_configs(config, project_config)
 
     return config
@@ -221,6 +516,7 @@ def validate_config(
     require_model: bool = True,
     warn_missing_model: bool = True,
     allow_global_only: bool = True,
+    project_dir: str | None = None,
 ) -> bool:
     """Validate config schema, required fields, mutual exclusivity.
 
@@ -230,9 +526,11 @@ def validate_config(
             If False, allow missing model when inference service is available.
         warn_missing_model: If True, warn when inference.model is absent but optional.
         allow_global_only: If False, project-scope validation: global-only
-            namespaces (`server`) present in the file are reported as warnings
+            namespaces and keys present in the file are reported as warnings
             and ignored (never valid config); used when validating a project
             `.arkai.yaml`.
+        project_dir: Directory of the file being validated; used to judge a
+            project-set `vectordb.database_dir`. Only read in project scope.
 
     Returns:
         True if valid, False if any errors found (errors printed to stderr).
@@ -240,7 +538,17 @@ def validate_config(
     valid = True
 
     if not allow_global_only:
-        for key in _global_only_keys_present(config):
+        namespace_keys = [
+            key
+            for key in _global_only_keys_present(config)
+            # An in-project database_dir is exempt from the vectordb strip;
+            # report only the remaining vectordb keys via the conflicts list.
+            if key != "vectordb.database_dir"
+            or not _database_dir_in_project(
+                _get_dotted(config, "vectordb.database_dir"), project_dir
+            )
+        ]
+        for key in namespace_keys + _project_denied_conflicts(config, project_dir):
             utils.warn(
                 f"{key} is a global setting; it is ignored in the project "
                 ".arkai.yaml and taken from the user config file"
@@ -600,7 +908,12 @@ def cmd_config_validate(config_file: str | None = None) -> None:
     is_project_scope = os.path.realpath(config_file) != os.path.realpath(global_path)
 
     cfg = utils.load_yaml(config_file)
-    if not validate_config(cfg, require_model=False, allow_global_only=not is_project_scope):
+    if not validate_config(
+        cfg,
+        require_model=False,
+        allow_global_only=not is_project_scope,
+        project_dir=os.path.dirname(os.path.abspath(config_file)) if is_project_scope else None,
+    ):
         sys.exit(2)
     utils.info(f"Configuration valid: {config_file}")
 

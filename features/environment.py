@@ -100,6 +100,7 @@ def _clean_patches(context):
         "save_yaml_patch",
         "get_config_value_patch",
         "load_config_patch",
+        "load_user_config_patch",
         "exists_patch",
         "open_patch",
         "run_command_patch",
@@ -221,6 +222,12 @@ def before_scenario(context, scenario):
 
     context.load_config_patch = patch.object(config, "load_config", side_effect=mock_load_config)
     context.load_config_patch.start()
+
+    # Sandbox commands mutate the user-layer config; the same data applies.
+    context.load_user_config_patch = patch.object(
+        config, "load_user_config", side_effect=mock_load_config
+    )
+    context.load_user_config_patch.start()
 
     # Mock os.path.exists to check context.existing_files
     def mock_exists(path):

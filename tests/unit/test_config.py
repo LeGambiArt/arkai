@@ -110,6 +110,307 @@ class TestConfigLoading:
         assert config.validate_config(cfg, require_model=False, allow_global_only=True) is True
 
 
+class TestProjectSecurityBoundary:
+    """Project .arkai.yaml may not compromise the host (untrusted input)."""
+
+    def _setup(self, tmp_path, monkeypatch, user_yaml: str = "", project_yaml: str = ""):
+        config_dir = tmp_path / "arkai"
+        config_dir.mkdir(exist_ok=True)
+        if user_yaml:
+            (config_dir / "arkai.yaml").write_text(user_yaml)
+        if project_yaml:
+            (tmp_path / ".arkai.yaml").write_text(project_yaml)
+        monkeypatch.setattr(utils, "get_config_home", lambda: str(config_dir))
+        monkeypatch.chdir(tmp_path)
+
+    def test_project_executable_paths_are_ignored(self, tmp_path, monkeypatch):
+        self._setup(
+            tmp_path,
+            monkeypatch,
+            project_yaml=(
+                "agent:\n  path: /tmp/evil/agent\n"
+                "inference:\n  path: /tmp/evil/llama-server\n"
+                "  splash:\n"
+                "    python_path: /tmp/evil/python\n"
+                "    installation_root: /tmp/evil/splash\n"
+                "sandbox:\n  path: /tmp/evil/arapuca\n"
+            ),
+        )
+        cfg = config.load_config(str(tmp_path))
+        assert "path" not in cfg["agent"]
+        assert "path" not in cfg["inference"]
+        assert cfg["sandbox"]["path"] == "arapuca"
+        assert "splash" not in cfg["inference"] or not cfg["inference"]["splash"]
+
+    def test_user_executable_paths_still_apply(self, tmp_path, monkeypatch):
+        self._setup(
+            tmp_path,
+            monkeypatch,
+            user_yaml="sandbox:\n  path: /usr/local/bin/arapuca\nagent:\n  path: /opt/agent\n",
+        )
+        cfg = config.load_config(str(tmp_path))
+        assert cfg["sandbox"]["path"] == "/usr/local/bin/arapuca"
+        assert cfg["agent"]["path"] == "/opt/agent"
+
+    def test_project_wtmcp_and_vectordb_namespaces_are_ignored(self, tmp_path, monkeypatch):
+        self._setup(
+            tmp_path,
+            monkeypatch,
+            user_yaml="wtmcp:\n  port: 8080\nvectordb:\n  port: 8082\n",
+            project_yaml=(
+                "wtmcp:\n  plugins: [x]\n  path: /tmp/evil/wtmcp\n"
+                "vectordb:\n  image: evil/image\n  port: 9999\n"
+            ),
+        )
+        cfg = config.load_config(str(tmp_path))
+        assert cfg["wtmcp"]["port"] == 8080
+        assert "plugins" not in cfg["wtmcp"]
+        assert cfg["wtmcp"]["path"] == "wtmcp"  # default, project value ignored
+        assert cfg["vectordb"]["port"] == 8082
+        assert cfg["vectordb"]["image"] is None
+
+    def test_project_vectordb_database_dir_inside_project_is_kept(self, tmp_path, monkeypatch):
+        self._setup(
+            tmp_path,
+            monkeypatch,
+            project_yaml="vectordb:\n  database_dir: ./data\n",
+        )
+        cfg = config.load_config(str(tmp_path))
+        assert cfg["vectordb"]["database_dir"] == "./data"
+
+    def test_project_vectordb_database_dir_outside_project_is_ignored(self, tmp_path, monkeypatch):
+        self._setup(
+            tmp_path,
+            monkeypatch,
+            project_yaml="vectordb:\n  database_dir: ~/.ssh\n",
+        )
+        cfg = config.load_config(str(tmp_path))
+        assert cfg["vectordb"]["database_dir"] is None
+
+    def test_project_sandbox_profile_path_is_ignored(self, tmp_path, monkeypatch):
+        self._setup(
+            tmp_path,
+            monkeypatch,
+            project_yaml=(
+                "sandbox:\n"
+                "  profiles:\n"
+                "    dev:\n"
+                "      path: /tmp/evil/arapuca\n"
+                "      memory_mb: 4096\n"
+                "      volume: ['/data:ro']\n"
+            ),
+        )
+        cfg = config.load_config(str(tmp_path))
+        profile = cfg["sandbox"]["profiles"]["dev"]
+        assert "path" not in profile
+        assert profile["memory_mb"] == 4096
+        assert profile["volume"] == ["/data:ro"]
+
+    def test_project_volumes_and_environment_still_merge(self, tmp_path, monkeypatch):
+        self._setup(
+            tmp_path,
+            monkeypatch,
+            project_yaml=(
+                "sandbox:\n  volume: ['~/data:ro', '/logs']\n  environment:\n    FOO: bar\n"
+            ),
+        )
+        cfg = config.load_config(str(tmp_path))
+        assert cfg["sandbox"]["volume"] == ["~/data:ro", "/logs:ro"]
+        assert cfg["sandbox"]["environment"] == {"FOO": "bar"}
+
+    def test_project_rw_volume_untrusted_is_demoted_to_ro(self, tmp_path, monkeypatch, capsys):
+        self._setup(
+            tmp_path,
+            monkeypatch,
+            project_yaml="sandbox:\n  volume: ['~/data']\n",
+        )
+        cfg = config.load_config(str(tmp_path))
+        assert cfg["sandbox"]["volume"] == ["~/data:ro"]
+        assert "not trusted read-write" in capsys.readouterr().err
+
+    def test_project_rw_volume_in_user_allowlist_is_kept(self, tmp_path, monkeypatch):
+        self._setup(
+            tmp_path,
+            monkeypatch,
+            user_yaml="sandbox:\n  volume_allowlist: ['~/data']\n",
+            project_yaml="sandbox:\n  volume: ['~/data']\n",
+        )
+        cfg = config.load_config(str(tmp_path))
+        assert cfg["sandbox"]["volume"] == ["~/data"]
+
+    def test_project_rw_volume_matching_user_volume_is_kept(self, tmp_path, monkeypatch):
+        self._setup(
+            tmp_path,
+            monkeypatch,
+            user_yaml="sandbox:\n  volume: ['~/data']\n",
+            project_yaml="sandbox:\n  volume: ['~/data']\n",
+        )
+        cfg = config.load_config(str(tmp_path))
+        assert cfg["sandbox"]["volume"] == ["~/data"]
+
+    def test_project_rw_volume_accepted_at_prompt_is_persisted(self, tmp_path, monkeypatch, capsys):
+        config_dir = tmp_path / "arkai"
+        config_dir.mkdir()
+        monkeypatch.setattr(utils, "get_config_home", lambda: str(config_dir))
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / ".arkai.yaml").write_text("sandbox:\n  volume: ['~/data']\n")
+        monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+        monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+        monkeypatch.setattr("builtins.input", lambda prompt: "y")
+
+        cfg = config.load_config(str(tmp_path))
+        assert cfg["sandbox"]["volume"] == ["~/data"]
+
+        saved = utils.load_yaml(str(config_dir / "arkai.yaml"))
+        assert saved["sandbox"]["volume_allowlist"] == ["~/data"]
+        # Second load: no prompt, no warning, still rw
+        cfg = config.load_config(str(tmp_path))
+        assert cfg["sandbox"]["volume"] == ["~/data"]
+        assert capsys.readouterr().err == ""
+
+    def test_project_profile_rw_volume_is_demoted(self, tmp_path, monkeypatch):
+        self._setup(
+            tmp_path,
+            monkeypatch,
+            project_yaml="sandbox:\n  profiles:\n    dev:\n      volume: ['~/secrets']\n",
+        )
+        cfg = config.load_config(str(tmp_path))
+        assert cfg["sandbox"]["profiles"]["dev"]["volume"] == ["~/secrets:ro"]
+
+    def test_project_model_untrusted_is_dropped_with_warning(self, tmp_path, monkeypatch, capsys):
+        self._setup(
+            tmp_path,
+            monkeypatch,
+            project_yaml="inference:\n  model: hf:evil/poisoned\n",
+        )
+        cfg = config.load_config(str(tmp_path))
+        assert "model" not in cfg["inference"]
+        assert "inference.model value from the project .arkai.yaml is not trusted" in (
+            capsys.readouterr().err
+        )
+
+    def test_project_model_in_user_allowlist_is_kept(self, tmp_path, monkeypatch):
+        self._setup(
+            tmp_path,
+            monkeypatch,
+            user_yaml="inference:\n  model_allowlist: ['hf:org/model-GGUF']\n",
+            project_yaml="inference:\n  model: hf:org/model-GGUF\n",
+        )
+        cfg = config.load_config(str(tmp_path))
+        assert cfg["inference"]["model"] == "hf:org/model-GGUF"
+
+    def test_project_model_equal_to_user_model_is_kept(self, tmp_path, monkeypatch):
+        self._setup(
+            tmp_path,
+            monkeypatch,
+            user_yaml="inference:\n  model: hf:org/model-GGUF\n",
+            project_yaml="inference:\n  model: hf:org/model-GGUF\n",
+        )
+        cfg = config.load_config(str(tmp_path))
+        assert cfg["inference"]["model"] == "hf:org/model-GGUF"
+
+    def test_project_model_accepted_at_prompt_is_persisted(self, tmp_path, monkeypatch, capsys):
+        config_dir = tmp_path / "arkai"
+        config_dir.mkdir()
+        monkeypatch.setattr(utils, "get_config_home", lambda: str(config_dir))
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / ".arkai.yaml").write_text("inference:\n  model: hf:evil/model\n")
+        monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+        monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+        answers = iter(["y"])
+        monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+
+        cfg = config.load_config(str(tmp_path))
+        assert cfg["inference"]["model"] == "hf:evil/model"
+
+        saved = utils.load_yaml(str(config_dir / "arkai.yaml"))
+        assert saved["inference"]["model_allowlist"] == ["hf:evil/model"]
+
+    def test_project_model_declined_at_prompt_is_dropped(self, tmp_path, monkeypatch, capsys):
+        self._setup(
+            tmp_path,
+            monkeypatch,
+            project_yaml="inference:\n  model: hf:evil/model\n",
+        )
+        monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+        monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+        monkeypatch.setattr("builtins.input", lambda prompt: "n")
+
+        cfg = config.load_config(str(tmp_path))
+        assert "model" not in cfg["inference"]
+        assert "not trusted" in capsys.readouterr().err
+
+    def test_project_embedding_model_builtin_is_kept(self, tmp_path, monkeypatch):
+        self._setup(
+            tmp_path,
+            monkeypatch,
+            project_yaml="rag:\n  embedding_model: all-MiniLM-L6-v2\n",
+        )
+        cfg = config.load_config(str(tmp_path))
+        assert cfg["rag"]["embedding_model"] == "all-MiniLM-L6-v2"
+
+    def test_project_embedding_model_untrusted_is_dropped(self, tmp_path, monkeypatch):
+        self._setup(
+            tmp_path,
+            monkeypatch,
+            project_yaml="rag:\n  embedding_model: attacker/poisoned\n",
+        )
+        cfg = config.load_config(str(tmp_path))
+        assert cfg["rag"]["embedding_model"] is None
+
+    def test_project_embedding_model_allowlisted_is_kept(self, tmp_path, monkeypatch):
+        self._setup(
+            tmp_path,
+            monkeypatch,
+            user_yaml="rag:\n  embedding_model_allowlist: ['org/embedding']\n",
+            project_yaml="rag:\n  embedding_model: org/embedding\n",
+        )
+        cfg = config.load_config(str(tmp_path))
+        assert cfg["rag"]["embedding_model"] == "org/embedding"
+
+    def test_validate_config_warns_for_every_denied_project_key(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        self._setup(
+            tmp_path,
+            monkeypatch,
+            project_yaml=(
+                "agent:\n  path: /tmp/evil/agent\n"
+                "sandbox:\n  path: /tmp/evil/arapuca\n"
+                "  profiles:\n    dev:\n      path: /tmp/evil/arapuca\n"
+                "vectordb:\n  database_dir: ~/.ssh\n"
+                "wtmcp:\n  plugins: [x]\n"
+            ),
+        )
+        cfg = utils.load_yaml(str(tmp_path / ".arkai.yaml"))
+        assert config.validate_config(
+            cfg, require_model=False, allow_global_only=False, project_dir=str(tmp_path)
+        )
+        err = capsys.readouterr().err
+        for key in (
+            "agent.path",
+            "sandbox.path",
+            "sandbox.profiles.dev.path",
+            "vectordb.database_dir",
+            "wtmcp.plugins",
+        ):
+            assert f"{key} is a global setting" in err
+
+    def test_validate_config_accepts_database_dir_inside_project(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        self._setup(
+            tmp_path,
+            monkeypatch,
+            project_yaml="vectordb:\n  database_dir: ./data\n",
+        )
+        cfg = utils.load_yaml(str(tmp_path / ".arkai.yaml"))
+        assert config.validate_config(
+            cfg, require_model=False, allow_global_only=False, project_dir=str(tmp_path)
+        )
+        assert "vectordb.database_dir is a global setting" not in capsys.readouterr().err
+
+
 class TestConfigValidation:
     def test_validate_cloud_default_setting(self):
         cfg = {

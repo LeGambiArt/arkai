@@ -14,6 +14,40 @@ selected project directory. Merge behavior is provided by
 `arkai.utils.merge_configs`. Command handlers apply their supported CLI
 overrides after loading.
 
+## Project-layer security policy
+
+A project `.arkai.yaml` is treated as untrusted input (it ships inside any
+cloned repository). `load_config` applies three mechanisms to the project
+layer before merging; dropped values are warned about by
+`arkai config validate` for the project file:
+
+- **Global-only namespaces** (`GLOBAL_ONLY_NAMESPACES`: `server`, `wtmcp`,
+  `vectordb`) are removed from the project layer wholesale. Exception: a
+  project may set `vectordb.database_dir` when the path resolves inside the
+  project directory (`_database_dir_in_project`).
+- **Global-only keys** (`GLOBAL_ONLY_KEYS`: `agent.path`, `inference.path`,
+  `inference.splash.installation_root`, `inference.splash.python_path`,
+  `sandbox.path`) plus the `path` override of every `sandbox.profiles`
+  entry are removed from the project layer
+  (`_strip_project_denied_keys`).
+- **Trust-gated keys** (`TRUST_GATED_KEYS`: `inference.model`,
+  `rag.embedding_model`) are kept only when the value is trusted by the
+  user configuration: it appears in the matching `*_allowlist`, equals the
+  user configuration's own value, or is a built-in embedding model
+  (`BUILTIN_EMBEDDING_MODELS`). Otherwise the user is prompted once (TTY
+  only) and a persistent approval is written to the user allowlist
+  (`_persist_to_user_allowlist`); declined or non-interactive values are
+  dropped with a warning (`_apply_trust_gates`).
+- **Volume read-write gate** — project-defined `sandbox.volume` and profile
+  volume entries are read-only by default; a read-write entry survives only
+  when trusted (`sandbox.volume_allowlist`, a user-config `sandbox.volume`
+  entry, or the interactive prompt), otherwise it is demoted to `:ro` with
+  a warning (`_gate_project_volumes`).
+
+The field editors mirror the same policy: project-scope schemas and
+saves drop or reject the global-only namespaces and keys
+(`config_editor._is_global_only_key`, `config_web.save_project_config`).
+
 ## Validation and resolution
 
 Validation checks agent and backend names, model/profile shape, sampling
