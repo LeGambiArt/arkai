@@ -2497,10 +2497,18 @@ function escapeHtml(s) {
 /* Markdown rendering for the prompt dialog's Answer and Prompt tabs.
  * markdown-it parses, highlight.js highlights fenced code, DOMPurify
  * sanitizes the resulting HTML (raw HTML is disabled in the parser and
- * stripped again after the sanitize pass). If any library fails to load,
- * fall back to escaped plain text so the run output stays readable. */
+ * stripped again after the sanitize pass). Interactive form controls are
+ * additionally forbidden: agent answers are untrusted content, and a
+ * rendered form or button could pose as GUI chrome to phish credentials
+ * inside the trusted pane. If any library fails to load, fall back to
+ * escaped plain text so the run output stays readable. */
 const mdSanitize = window.DOMPurify
-  ? (html) => window.DOMPurify.sanitize(html, { USE_PROFILES: { html: true }, ADD_ATTR: ['target'] })
+  ? (html) =>
+      window.DOMPurify.sanitize(html, {
+        USE_PROFILES: { html: true },
+        ADD_ATTR: ['target'],
+        FORBID_TAGS: ['form', 'input', 'button', 'select', 'textarea', 'option'],
+      })
   : null;
 const md =
   window.markdownit && mdSanitize
