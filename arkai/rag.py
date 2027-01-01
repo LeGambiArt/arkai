@@ -180,6 +180,8 @@ def cmd_rag_ingest(db_name: str, file_path: str, chunk_size: int | None = None) 
     if not os.path.exists(file_path):
         raise RuntimeError(f"File not found: {file_path}")
 
+    vectordb.validate_collection_name(db_name)
+
     if not vectordb.is_vectordb_running():
         raise RuntimeError("Vectordb server is not running. Start with 'arkai vectordb start'")
 
@@ -295,6 +297,7 @@ def _search_documents(
     db_name: str, query: str, k: int | None, cfg: dict, progress: _AskProgress | None = None
 ) -> list[SearchResult]:
     """Retrieve passages from Arkai's default RAG database."""
+    vectordb.validate_collection_name(db_name)
     if not vectordb.is_vectordb_running():
         raise RuntimeError("Vectordb server is not running. Start with 'arkai vectordb start'")
     if not config.validate_config(cfg, require_model=False, warn_missing_model=False):
@@ -398,6 +401,7 @@ def cmd_rag_ask(
     """Retrieve context and ask an already running OpenAI-compatible inference server."""
     if not question.strip():
         raise RuntimeError("Question must not be empty")
+    vectordb.validate_collection_name(db_name)
     cfg = config.load_config()
     if k is not None and k <= 0:
         raise RuntimeError("Number of results must be a positive integer")

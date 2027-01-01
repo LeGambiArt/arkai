@@ -259,11 +259,7 @@ def cmd_vectordb_drop(db_name: str) -> None:
     if not is_vectordb_running():
         raise RuntimeError("Vectordb server is not running. Start with 'arkai vectordb start'")
 
-    if not _is_valid_collection_name(db_name):
-        raise RuntimeError(
-            f"Database name must contain only alphanumeric characters, "
-            f"dots, underscores, and hyphens, and be 3-512 characters long, got: {db_name}"
-        )
+    validate_collection_name(db_name)
 
     port = get_vectordb_port()
     if port is None:
@@ -310,11 +306,7 @@ def cmd_vectordb_initdb(db_name: str) -> None:
     if not is_vectordb_running():
         raise RuntimeError("Vectordb server is not running. Start with 'arkai vectordb start'")
 
-    if not _is_valid_collection_name(db_name):
-        raise RuntimeError(
-            f"Database name must contain only alphanumeric characters, "
-            f"dots, underscores, and hyphens, and be 3-512 characters long, got: {db_name}"
-        )
+    validate_collection_name(db_name)
 
     port = get_vectordb_port()
     if port is None:
@@ -330,7 +322,7 @@ def cmd_vectordb_initdb(db_name: str) -> None:
     utils.info(f"Database '{db_name}' created successfully")
 
 
-def _is_valid_collection_name(name: str) -> bool:
+def is_valid_collection_name(name: str) -> bool:
     """Check if collection name is valid per Chromadb V2 API.
 
     Valid names: 3-512 characters from [a-zA-Z0-9._-], starting/ending with [a-zA-Z0-9].
@@ -343,6 +335,20 @@ def _is_valid_collection_name(name: str) -> bool:
         if not (char.isalnum() or char in "._-"):
             return False
     return True
+
+
+def validate_collection_name(name: str) -> None:
+    """Refuse collection names that cannot be interpolated into REST routes.
+
+    The name reaches PUT/POST URLs verbatim; anything the storage backend's
+    own validator rejects is refused here so no route, query, or path
+    characters are ever sent to the loopback service.
+    """
+    if not is_valid_collection_name(name):
+        raise RuntimeError(
+            f"Database name must contain only alphanumeric characters, "
+            f"dots, underscores, and hyphens, and be 3-512 characters long, got: {name}"
+        )
 
 
 def _api_request(method: str, url: str, **kwargs) -> requests.Response:

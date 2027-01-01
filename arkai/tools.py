@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import platform
+import re
 import shutil
 from pathlib import Path
 from types import ModuleType
@@ -975,7 +976,7 @@ def _install_or_update_splash(action: str) -> None:
     utils.info(f"Extracting and verifying Splash {version} {_sandbox_scope()}...")
     _run_sandboxed(
         prefix,
-        [tool_paths["sh"], "-c", f"cd {root / 'tmp'} && {tool_paths['tar']} -xzf {archive_name}"],
+        [tool_paths["tar"], "-C", str(root / "tmp"), "-xzf", archive_name],
         env_binary=tool_paths["env"],
         environment=environment,
         timeout=None,
@@ -1017,6 +1018,9 @@ def _install_or_update_splash(action: str) -> None:
     )
 
 
+_SPLASH_TAG_PATTERN = re.compile(r"[0-9A-Za-z.\-]+")
+
+
 def _splash_latest_release() -> str:
     """Read the latest Splash release tag from GitHub's release metadata."""
     try:
@@ -1029,7 +1033,15 @@ def _splash_latest_release() -> str:
         raise RuntimeError(f"Could not determine the latest Splash release: {error}") from error
     if not isinstance(tag, str) or not tag.strip():
         raise RuntimeError("Splash's latest release metadata has no tag name")
-    return tag.strip()
+    tag = tag.strip()
+    # The tag names archive files, extraction directories, and shell commands;
+    # anything outside this charset is a compromised or hostile release.
+    if not _SPLASH_TAG_PATTERN.fullmatch(tag):
+        raise RuntimeError(
+            f"Splash's latest release tag {tag!r} contains unsupported characters; "
+            "refusing to install a release whose tag is not [0-9A-Za-z.-]"
+        )
+    return tag
 
 
 def _verify_splash_archive(
@@ -1044,19 +1056,15 @@ def _verify_splash_archive(
     if checksum_tool is None:
         raise RuntimeError("Verifying the Splash archive requires sha256sum or shasum")
     archive = extracted.with_name(extracted.name + ".tar.gz")
-    digest_command = (
-        f"cd {extracted.parent} && {checksum_tool} -a 256 {archive.name} "
-        f"| {tool_paths['cut']} -d ' ' -f 1"
-    )
     _, stdout, _ = _run_sandboxed(
         prefix,
-        [tool_paths["sh"], "-c", digest_command],
+        [checksum_tool, "-a", "256", str(archive)],
         env_binary=tool_paths["env"],
         environment=environment,
         capture=True,
         timeout=120,
     )
-    digest = stdout.strip()
+    digest = stdout.split()[0] if stdout.split() else ""
     if digest.lower() != expected.lower():
         raise RuntimeError(
             f"Splash archive checksum mismatch: expected {expected}, got {digest or 'none'}"

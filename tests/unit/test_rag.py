@@ -4,6 +4,7 @@ import argparse
 import io
 import sys
 import types
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -318,6 +319,32 @@ def test_ask_validates_options(rag_services, kwargs, message) -> None:
 def test_ask_rejects_blank_question(rag_services) -> None:
     with pytest.raises(RuntimeError, match="Question must not be empty"):
         rag.cmd_rag_ask("manuals", "  ")
+
+
+@pytest.mark.parametrize(
+    "db_name", ["ab", "a/b", "../etc", "db?x=1", "-db", ".db", "a b", "x" * 513]
+)
+def test_rag_commands_reject_invalid_collection_names(db_name: str) -> None:
+    """Every RAG entry point refuses names that could manipulate REST routes."""
+    with (
+        patch.object(rag.config, "load_config", return_value={}),
+        patch.object(rag.vectordb, "is_vectordb_running", return_value=True),
+    ):
+        with pytest.raises(RuntimeError, match="Database name must contain only"):
+            rag.cmd_rag_search(db_name, "query")
+        with pytest.raises(RuntimeError, match="Database name must contain only"):
+            rag.cmd_rag_ask(db_name, "Question?")
+
+
+def test_rag_ingest_rejects_invalid_collection_name(tmp_path: Path) -> None:
+    """Ingest validates the collection name before any file processing."""
+    (tmp_path / "doc.txt").write_text("content", encoding="utf-8")
+    with (
+        patch.object(rag.os.path, "exists", return_value=True),
+        patch.object(rag.vectordb, "is_vectordb_running", return_value=True),
+    ):
+        with pytest.raises(RuntimeError, match="Database name must contain only"):
+            rag.cmd_rag_ingest("a/b", str(tmp_path / "doc.txt"))
 
 
 def test_cached_embedding_model_load_is_quiet(tmp_path, capsys) -> None:

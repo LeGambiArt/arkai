@@ -4,7 +4,7 @@ import argparse
 import json
 import shutil
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -1058,6 +1058,37 @@ def test_splash_install_downloads_verifies_and_extracts_in_sandbox(
     assert "inference.backend: splash" in output
     # Model management discovers the same managed executable for serving.
     monkeypatch.setattr(model_splash.utils, "get_pid_dir", lambda: str(tmp_path / "splash"))
+
+
+def test_splash_latest_release_rejects_tags_with_shell_metacharacters() -> None:
+    """A hostile release tag never reaches file names or shell commands."""
+    with patch.object(
+        tools.requests,
+        "get",
+        return_value=MagicMock(
+            **{
+                "raise_for_status.return_value": None,
+                "json.return_value": {"tag_name": "1.0; touch /tmp/pwned"},
+            }
+        ),
+    ):
+        with pytest.raises(RuntimeError, match="unsupported characters"):
+            tools._splash_latest_release()
+
+
+def test_splash_latest_release_accepts_ordinary_tags() -> None:
+    """Plain semver-style tags pass the charset gate unchanged."""
+    with patch.object(
+        tools.requests,
+        "get",
+        return_value=MagicMock(
+            **{
+                "raise_for_status.return_value": None,
+                "json.return_value": {"tag_name": "1.7.7"},
+            }
+        ),
+    ):
+        assert tools._splash_latest_release() == "1.7.7"
 
 
 def test_splash_install_refuses_archive_missing_from_checksums(tmp_path: Path, monkeypatch) -> None:
